@@ -2,7 +2,9 @@ import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { app, session, WebContentsView } from 'electron'
 import type { BrowserWindow, Session } from 'electron'
+import type { VkMusicCommand, VkMusicResult } from '../../shared/vk-music'
 import type { VkSessionMode, VkSessionNotice } from '../../shared/vk-view'
+import { commandVkMusic } from './music'
 import { isAllowedVkNavigation, vkMusicUrl } from './navigation'
 import { getVkSessionMode } from './session-protection'
 
@@ -91,6 +93,10 @@ export class VkView {
   status(): Promise<VkSessionMode> {
     this.mode ??= getVkSessionMode()
     return this.mode
+  }
+
+  music(command: VkMusicCommand): Promise<VkMusicResult> {
+    return commandVkMusic(this.view?.webContents, command)
   }
 
   private async clearSession(): Promise<VkSessionNotice | void> {

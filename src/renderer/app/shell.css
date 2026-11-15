@@ -10,8 +10,8 @@ body {
   flex-wrap: wrap;
   align-content: center;
   align-items: center;
-  gap: 0.5rem 1rem;
-  padding: 0.5rem 1rem;
+  gap: 0.25rem 1rem;
+  padding: 0.25rem 1rem;
 }
 
 .toolbar h1 {

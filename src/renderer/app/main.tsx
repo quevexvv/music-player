@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import type { VkMusicCommand } from '../../shared/vk-music'
 import type { AppBridge, VkSessionMode, VkViewCommand } from '../../shared/vk-view'
 
 declare global {
@@ -13,6 +14,11 @@ const copy = {
   open: 'Открыть VK Музыку',
   close: 'Закрыть VK Музыку',
   logout: 'Выйти из VK',
+  mix: 'VK Микс',
+  mixAction: 'Запустить или приостановить VK Микс',
+  mixUnavailable: 'Микс недоступен',
+  mixSettings: 'Настройки микса',
+  mixSettingsUnavailable: 'Настройки недоступны',
   checking: 'Проверяем возможность сохранения входа.',
   persistent: 'Вход в VK сохраняется между запусками.',
   temporary: 'Текущий вход в VK действует до завершения приложения.',
@@ -27,6 +33,8 @@ function App() {
   const [pending, setPending] = useState<VkViewCommand | null>(null)
   const [error, setError] = useState('')
   const [sessionMode, setSessionMode] = useState<VkSessionMode>()
+  const [mixPending, setMixPending] = useState(false)
+  const [unavailableMixCommand, setUnavailableMixCommand] = useState<VkMusicCommand>()
   const request = useRef(0)
   const visible = open || pending === 'open'
 
@@ -38,6 +46,8 @@ function App() {
 
   async function changeView(command: Exclude<VkViewCommand, 'status'>) {
     const currentRequest = ++request.current
+    setMixPending(false)
+    setUnavailableMixCommand(undefined)
     setPending(command)
     if (command === 'open') setHasSession(true)
     setError('')
@@ -56,6 +66,19 @@ function App() {
     }
   }
 
+  async function changeMix(command: Exclude<VkMusicCommand, 'inspect'>) {
+    const viewRequest = request.current
+    setMixPending(true)
+    try {
+      const result = await window.vkMusic.commandVkMusic(command)
+      if (request.current === viewRequest) setUnavailableMixCommand(result.dispatched ? undefined : command)
+    } catch {
+      if (request.current === viewRequest) setUnavailableMixCommand(command)
+    } finally {
+      if (request.current === viewRequest) setMixPending(false)
+    }
+  }
+
   return (
     <main>
       <header className="toolbar">
@@ -67,6 +90,25 @@ function App() {
         >
           {visible ? copy.close : copy.open}
         </button>
+        {visible && (
+          <>
+            <button
+              type="button"
+              title={copy.mixAction}
+              disabled={pending === 'close' || pending === 'logout' || mixPending}
+              onClick={() => void changeMix('toggle-mix')}
+            >
+              {unavailableMixCommand === 'toggle-mix' ? copy.mixUnavailable : copy.mix}
+            </button>
+            <button
+              type="button"
+              disabled={pending === 'close' || pending === 'logout' || mixPending}
+              onClick={() => void changeMix('open-mix-settings')}
+            >
+              {unavailableMixCommand === 'open-mix-settings' ? copy.mixSettingsUnavailable : copy.mixSettings}
+            </button>
+          </>
+        )}
         <button
           type="button"
           disabled={pending !== null || (!hasSession && sessionMode !== 'persistent')}

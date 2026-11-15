@@ -9,6 +9,12 @@ const vkAuthOrigins = new Set([
   'https://login.vk.ru',
 ])
 
+export function isVkMusicPage(url: string): boolean {
+  const target = URL.parse(url)
+  return target !== null && !target.username && !target.password &&
+    vkSiteOrigins.has(target.origin) && target.pathname === '/audio'
+}
+
 export function isAllowedVkNavigation(url: string): boolean {
   const target = URL.parse(url)
   if (!target || target.protocol !== 'https:' || target.username || target.password) {

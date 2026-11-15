@@ -1,8 +1,9 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import { vkViewChannel } from '../shared/vk-view'
+import { vkMusicChannel, vkViewChannel } from '../shared/vk-view'
 import type { AppBridge } from '../shared/vk-view'
 
 const bridge: AppBridge = {
+  commandVkMusic: (command) => ipcRenderer.invoke(vkMusicChannel, command),
   commandVkView: (command) => ipcRenderer.invoke(vkViewChannel, command),
 }
 
