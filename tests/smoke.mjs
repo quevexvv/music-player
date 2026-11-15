@@ -9,6 +9,7 @@ import { app, session, webContents } from 'electron'
 delete process.env.ELECTRON_RENDERER_URL
 app.setPath('userData', mkdtempSync(join(tmpdir(), 'vk-music-smoke-')))
 app.commandLine.appendSwitch('disable-background-networking')
+if (process.platform === 'linux') app.commandLine.appendSwitch('password-store', 'basic')
 
 let loaded = false
 const timeout = setTimeout(() => {
@@ -49,7 +50,9 @@ app.once('browser-window-created', (_event, window) => {
         observer.observe(document.body, { childList: true, subtree: true })
         check()
       })
-    `).then(() => {
+    `).then(async () => {
+      const mode = await window.webContents.executeJavaScript('window.vkMusic.commandVkView("status")')
+      if (mode !== 'temporary') throw new Error('Unexpected saved session without a verified key store.')
       loaded = true
       window.close()
     }).catch(() => app.exit(1))

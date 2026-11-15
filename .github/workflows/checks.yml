@@ -24,7 +24,7 @@ jobs:
           node-version-file: .node-version
           package-manager-cache: false
       - run: npm ci
-      - run: npm exec --offline -- install-electron
+      - run: npm run prepare:electron
       - run: npm run lint
       - run: npm run typecheck
       - run: npm test

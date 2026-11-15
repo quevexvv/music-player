@@ -17,14 +17,16 @@ export function registerVkView(window: BrowserWindow, rendererUrl: string, view:
     }
 
     const command = args[0] as VkViewCommand
+    if (command === 'status') return view.status()
     if (clearingSession || (logoutRequired && command === 'open')) {
       throw new Error('VK view is unavailable.')
     }
 
     if (command === 'logout') clearingSession = true
     try {
-      await view[command]()
+      const result = await view[command]()
       if (command === 'logout') logoutRequired = false
+      return result
     } catch {
       if (command === 'logout') logoutRequired = true
       throw new Error('VK view command failed.')

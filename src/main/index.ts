@@ -35,9 +35,21 @@ async function createWindow(): Promise<void> {
   await window.loadURL(rendererUrl.href)
 }
 
-void app.whenReady().then(createWindow).catch(() => {
-  console.error('Could not load the local application.')
-  app.exit(1)
-})
+if (process.platform === 'linux' && !app.commandLine.hasSwitch('password-store')) {
+  app.commandLine.appendSwitch('password-store', 'gnome-libsecret')
+}
 
-app.on('window-all-closed', () => app.quit())
+if (app.requestSingleInstanceLock()) {
+  app.on('second-instance', () => {
+    const window = BrowserWindow.getAllWindows()[0]
+    if (window?.isMinimized()) window.restore()
+    window?.focus()
+  })
+  void app.whenReady().then(createWindow).catch(() => {
+    console.error('Could not load the local application.')
+    app.exit(1)
+  })
+  app.on('window-all-closed', () => app.quit())
+} else {
+  app.quit()
+}

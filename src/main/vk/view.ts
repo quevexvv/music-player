@@ -1,25 +1,46 @@
+import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import { session, WebContentsView } from 'electron'
+import { app, session, WebContentsView } from 'electron'
 import type { BrowserWindow, Session } from 'electron'
+import type { VkSessionMode, VkSessionNotice } from '../../shared/vk-view'
 import { isAllowedVkNavigation, vkMusicUrl } from './navigation'
+import { getVkSessionMode } from './session-protection'
 
 export const vkToolbarHeight = 64
+const savedPartition = 'vk-protected'
 
 export class VkView {
   private view?: WebContentsView
   private browserSession?: Session
+  private mode?: Promise<VkSessionMode>
+  private openRequest = 0
+  private clearingSession?: Promise<VkSessionNotice | void>
 
   constructor(private readonly window: BrowserWindow) {
     this.window.on('resize', () => this.resize())
-    this.window.on('close', () => this.close())
+    this.window.on('close', (event) => {
+      if (!this.clearingSession) {
+        this.close()
+        return
+      }
+
+      event.preventDefault()
+      void this.clearingSession.then((notice) => {
+        if (!notice && !this.window.isDestroyed()) this.window.close()
+      }, () => {})
+    })
   }
 
   async open(): Promise<void> {
     if (this.view) return
 
+    const request = ++this.openRequest
+    const browserSession = await this.getSession()
+    if (request !== this.openRequest) return
+
     const view = new WebContentsView({
       webPreferences: {
-        session: this.getSession(),
+        session: browserSession,
         preload: join(__dirname, '../preload/vk.js'),
         sandbox: true,
         contextIsolation: true,
@@ -50,6 +71,7 @@ export class VkView {
   }
 
   close(): void {
+    this.openRequest++
     if (!this.view) return
 
     const view = this.view
@@ -58,9 +80,31 @@ export class VkView {
     if (!view.webContents.isDestroyed()) view.webContents.close()
   }
 
-  async logout(): Promise<void> {
+  logout(): Promise<VkSessionNotice | void> {
     this.close()
-    await this.browserSession?.clearData()
+    this.clearingSession ??= this.clearSession().finally(() => {
+      this.clearingSession = undefined
+    })
+    return this.clearingSession
+  }
+
+  status(): Promise<VkSessionMode> {
+    this.mode ??= getVkSessionMode()
+    return this.mode
+  }
+
+  private async clearSession(): Promise<VkSessionNotice | void> {
+    const browserSession = await this.getSession()
+    await browserSession.clearData()
+    await browserSession.cookies.flushStore()
+    if (browserSession.getStoragePath() === null) {
+      const savedPath = join(app.getPath('sessionData'), 'Partitions', savedPartition)
+      const savedProfileMayExist = await stat(savedPath).then(
+        () => true,
+        (error: NodeJS.ErrnoException) => error.code !== 'ENOENT',
+      )
+      if (savedProfileMayExist) return 'saved-session-unavailable'
+    }
   }
 
   private resize(): void {
@@ -70,10 +114,12 @@ export class VkView {
     this.view.setBounds({ x: 0, y: vkToolbarHeight, width, height: Math.max(0, height - vkToolbarHeight) })
   }
 
-  private getSession(): Session {
+  private async getSession(): Promise<Session> {
+    const mode = await this.status()
     if (this.browserSession) return this.browserSession
 
-    const browserSession = session.fromPartition('vk', { cache: false })
+    const partition = mode === 'persistent' ? `persist:${savedPartition}` : 'vk'
+    const browserSession = session.fromPartition(partition, { cache: false })
     browserSession.webRequest.onBeforeRequest((request, callback) => {
       const isDocument = request.resourceType === 'mainFrame' || request.resourceType === 'subFrame'
       callback({ cancel: isDocument && !isAllowedVkNavigation(request.url) })

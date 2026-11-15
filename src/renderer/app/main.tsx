@@ -1,6 +1,6 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import type { AppBridge, VkViewCommand } from '../../shared/vk-view'
+import type { AppBridge, VkSessionMode, VkViewCommand } from '../../shared/vk-view'
 
 declare global {
   interface Window {
@@ -13,9 +13,12 @@ const copy = {
   open: 'Открыть VK Музыку',
   close: 'Закрыть VK Музыку',
   logout: 'Выйти из VK',
-  session: 'Вход действует до завершения приложения.',
+  checking: 'Проверяем возможность сохранения входа.',
+  persistent: 'Вход в VK сохраняется между запусками.',
+  temporary: 'Текущий вход в VK действует до завершения приложения.',
   openError: 'Не удалось открыть VK Музыку. Проверьте подключение и попробуйте ещё раз.',
   logoutError: 'Не удалось очистить сеанс VK. Повторите выход или перезапустите приложение.',
+  savedSessionUnavailable: 'Временный сеанс закрыт. Для выхода из сохранённого сеанса откройте системное хранилище и перезапустите приложение.',
 }
 
 function App() {
@@ -23,19 +26,27 @@ function App() {
   const [hasSession, setHasSession] = useState(false)
   const [pending, setPending] = useState<VkViewCommand | null>(null)
   const [error, setError] = useState('')
+  const [sessionMode, setSessionMode] = useState<VkSessionMode>()
   const request = useRef(0)
   const visible = open || pending === 'open'
 
-  async function changeView(command: VkViewCommand) {
+  useEffect(() => {
+    void window.vkMusic.commandVkView('status')
+      .then(setSessionMode)
+      .catch(() => setSessionMode('temporary'))
+  }, [])
+
+  async function changeView(command: Exclude<VkViewCommand, 'status'>) {
     const currentRequest = ++request.current
     setPending(command)
     if (command === 'open') setHasSession(true)
     setError('')
     try {
-      await window.vkMusic.commandVkView(command)
+      const notice = await window.vkMusic.commandVkView(command)
       if (currentRequest !== request.current) return
       setOpen(command === 'open')
       if (command === 'logout') setHasSession(false)
+      if (notice === 'saved-session-unavailable') setError(copy.savedSessionUnavailable)
     } catch {
       if (currentRequest !== request.current) return
       setOpen(false)
@@ -56,11 +67,15 @@ function App() {
         >
           {visible ? copy.close : copy.open}
         </button>
-        <button type="button" disabled={pending !== null || !hasSession} onClick={() => void changeView('logout')}>
+        <button
+          type="button"
+          disabled={pending !== null || (!hasSession && sessionMode !== 'persistent')}
+          onClick={() => void changeView('logout')}
+        >
           {copy.logout}
         </button>
       </header>
-      <p className="status" role="status">{error || copy.session}</p>
+      <p className="status" role="status">{error || copy[sessionMode ?? 'checking']}</p>
     </main>
   )
 }
