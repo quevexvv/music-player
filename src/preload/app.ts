@@ -1,8 +1,10 @@
 import { contextBridge, ipcRenderer } from 'electron'
+import { localTrackChannel } from '../shared/local-track'
 import { vkMusicChannel, vkViewChannel } from '../shared/vk-view'
 import type { AppBridge } from '../shared/vk-view'
 
 const bridge: AppBridge = {
+  commandLocalTrack: (command) => ipcRenderer.invoke(localTrackChannel, command),
   commandVkMusic: (command) => ipcRenderer.invoke(vkMusicChannel, command),
   commandVkView: (command) => ipcRenderer.invoke(vkViewChannel, command),
 }

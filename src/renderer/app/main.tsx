@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import type { LocalTrack } from '../../shared/local-track'
 import type { VkMusicCommand } from '../../shared/vk-music'
 import type { AppBridge, VkSessionMode, VkViewCommand } from '../../shared/vk-view'
 
@@ -19,6 +20,9 @@ const copy = {
   mixUnavailable: 'Микс недоступен',
   mixSettings: 'Настройки микса',
   mixSettingsUnavailable: 'Настройки недоступны',
+  chooseLocal: 'Выбрать локальный M4A',
+  localPlayback: 'Локальный трек',
+  localUnavailable: 'Файл недоступен. Выберите его снова.',
   checking: 'Проверяем возможность сохранения входа.',
   persistent: 'Вход в VK сохраняется между запусками.',
   temporary: 'Текущий вход в VK действует до завершения приложения.',
@@ -35,6 +39,10 @@ function App() {
   const [sessionMode, setSessionMode] = useState<VkSessionMode>()
   const [mixPending, setMixPending] = useState(false)
   const [unavailableMixCommand, setUnavailableMixCommand] = useState<VkMusicCommand>()
+  const [track, setTrack] = useState<LocalTrack | null>(null)
+  const [trackPending, setTrackPending] = useState(true)
+  const [trackUnavailable, setTrackUnavailable] = useState(false)
+  const audio = useRef<HTMLAudioElement>(null)
   const request = useRef(0)
   const visible = open || pending === 'open'
 
@@ -42,6 +50,10 @@ function App() {
     void window.vkMusic.commandVkView('status')
       .then(setSessionMode)
       .catch(() => setSessionMode('temporary'))
+    void window.vkMusic.commandLocalTrack('current')
+      .then(setTrack)
+      .catch(() => setTrackUnavailable(true))
+      .finally(() => setTrackPending(false))
   }, [])
 
   async function changeView(command: Exclude<VkViewCommand, 'status'>) {
@@ -49,7 +61,10 @@ function App() {
     setMixPending(false)
     setUnavailableMixCommand(undefined)
     setPending(command)
-    if (command === 'open') setHasSession(true)
+    if (command === 'open') {
+      audio.current?.pause()
+      setHasSession(true)
+    }
     setError('')
     try {
       const notice = await window.vkMusic.commandVkView(command)
@@ -63,6 +78,18 @@ function App() {
       setError(command === 'logout' ? copy.logoutError : copy.openError)
     } finally {
       if (currentRequest === request.current) setPending(null)
+    }
+  }
+
+  async function chooseLocalTrack() {
+    setTrackPending(true)
+    setTrackUnavailable(false)
+    try {
+      setTrack(await window.vkMusic.commandLocalTrack('select'))
+    } catch {
+      setTrackUnavailable(true)
+    } finally {
+      setTrackPending(false)
     }
   }
 
@@ -85,7 +112,7 @@ function App() {
         <h1>{copy.title}</h1>
         <button
           type="button"
-          disabled={pending === 'logout' || pending === 'close'}
+          disabled={pending === 'logout' || pending === 'close' || trackPending}
           onClick={() => void changeView(visible ? 'close' : 'open')}
         >
           {visible ? copy.close : copy.open}
@@ -118,6 +145,19 @@ function App() {
         </button>
       </header>
       <p className="status" role="status">{error || copy[sessionMode ?? 'checking']}</p>
+      {!visible && pending === null && (
+        <section className="status" aria-label={copy.localPlayback}>
+          <button type="button" disabled={trackPending} onClick={() => void chooseLocalTrack()}>
+            {copy.chooseLocal}
+          </button>
+          {track && <p className="local-track-name">{track.name}</p>}
+          {track?.url && !trackUnavailable && (
+            <audio ref={audio} controls preload="metadata" src={track.url}
+              onError={() => setTrackUnavailable(true)} />
+          )}
+          {(trackUnavailable || (track && !track.url)) && <p role="status">{copy.localUnavailable}</p>}
+        </section>
+      )}
     </main>
   )
 }

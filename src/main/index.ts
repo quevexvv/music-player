@@ -1,8 +1,17 @@
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { app, BrowserWindow } from 'electron'
+import { app, BrowserWindow, protocol, session } from 'electron'
+import { localAudioScheme } from '../shared/local-track'
+import { registerLocalTrack } from './ipc/local-track'
 import { registerVkView } from './ipc/vk-view'
+import { LocalTrackRegistration } from './library/local-track'
+import { registerLocalAudio } from './protocols/local-audio'
 import { VkView } from './vk/view'
+
+protocol.registerSchemesAsPrivileged([{
+  scheme: localAudioScheme,
+  privileges: { standard: true, secure: true, stream: true },
+}])
 
 async function createWindow(): Promise<void> {
   const rendererFile = join(__dirname, '../renderer/index.html')
@@ -30,6 +39,9 @@ async function createWindow(): Promise<void> {
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-frame-navigate', (event) => event.preventDefault())
   window.webContents.on('will-redirect', (event) => event.preventDefault())
+  const tracks = new LocalTrackRegistration(join(app.getPath('userData'), 'local-track.json'))
+  registerLocalAudio(session.defaultSession, tracks)
+  registerLocalTrack(window, rendererUrl.href, tracks)
   registerVkView(window, rendererUrl.href, new VkView(window))
 
   await window.loadURL(rendererUrl.href)

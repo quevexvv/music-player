@@ -1,5 +1,6 @@
 import console from 'node:console'
 import { mkdtempSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import process from 'node:process'
@@ -65,10 +66,11 @@ function disableNetwork(browserSession) {
 
 app.on('session-created', disableNetwork)
 
-void app.whenReady().then(async () => {
-  disableNetwork(session.defaultSession)
-  await import('../out/main/index.js')
-}).catch(() => {
+void app.whenReady().then(() => disableNetwork(session.defaultSession))
+
+try {
+  createRequire(import.meta.url)('../out/main/index.js')
+} catch {
   console.error('Could not start the bundled application.')
   app.exit(1)
-})
+}

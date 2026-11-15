@@ -22,3 +22,7 @@ body {
 .status {
   margin: 1rem;
 }
+
+.local-track-name {
+  overflow-wrap: anywhere;
+}

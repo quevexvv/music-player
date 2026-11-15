@@ -1,24 +1,17 @@
 import { ipcMain } from 'electron'
-import type { BrowserWindow, IpcMainInvokeEvent } from 'electron'
+import type { BrowserWindow } from 'electron'
 import { vkMusicCommands } from '../../shared/vk-music'
 import { vkMusicChannel, vkViewChannel, vkViewCommands } from '../../shared/vk-view'
 import type { VkViewCommand } from '../../shared/vk-view'
 import type { VkView } from '../vk/view'
+import { validateAppSender } from './app-sender'
 
 export function registerVkView(window: BrowserWindow, rendererUrl: string, view: VkView): void {
   let clearingSession = false
   let logoutRequired = false
 
-  function validateSender(event: IpcMainInvokeEvent): void {
-    const frame = event.senderFrame
-    if (event.sender !== window.webContents ||
-      !frame || frame !== window.webContents.mainFrame || frame.url !== rendererUrl) {
-      throw new Error('Invalid VK command sender.')
-    }
-  }
-
   ipcMain.handle(vkViewChannel, async (event, ...args: unknown[]) => {
-    validateSender(event)
+    validateAppSender(event, window, rendererUrl)
     if (args.length !== 1 || !vkViewCommands.some((command) => command === args[0])) {
       throw new Error('Invalid VK view command.')
     }
@@ -42,7 +35,7 @@ export function registerVkView(window: BrowserWindow, rendererUrl: string, view:
   })
 
   ipcMain.handle(vkMusicChannel, async (event, ...args: unknown[]) => {
-    validateSender(event)
+    validateAppSender(event, window, rendererUrl)
     const command = vkMusicCommands.find((candidate) => candidate === args[0])
     if (args.length !== 1 || !command || clearingSession || logoutRequired) {
       throw new Error('Invalid or unavailable VK music command.')
