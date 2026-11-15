@@ -1,9 +1,10 @@
 export const vkPageRequestChannel = 'vk-music:page-request'
 export const vkMusicCommands = ['inspect', 'toggle-mix', 'open-mix-settings'] as const
 export type VkMusicCommand = typeof vkMusicCommands[number]
+export const vkReadTrack = 'read-track'
 
 export interface VkPageRequest {
-  command: VkMusicCommand
+  command: VkMusicCommand | typeof vkReadTrack
   origin: string
   deadline: number
 }

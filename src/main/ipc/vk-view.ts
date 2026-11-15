@@ -1,7 +1,7 @@
 import { ipcMain } from 'electron'
 import type { BrowserWindow } from 'electron'
 import { vkMusicCommands } from '../../shared/vk-music'
-import { vkMusicChannel, vkViewChannel, vkViewCommands } from '../../shared/vk-view'
+import { vkMusicChannel, vkSaveChannel, vkViewChannel, vkViewCommands } from '../../shared/vk-view'
 import type { VkViewCommand } from '../../shared/vk-view'
 import type { VkView } from '../vk/view'
 import { validateAppSender } from './app-sender'
@@ -9,6 +9,7 @@ import { validateAppSender } from './app-sender'
 export function registerVkView(window: BrowserWindow, rendererUrl: string, view: VkView): void {
   let clearingSession = false
   let logoutRequired = false
+  let saving = false
 
   ipcMain.handle(vkViewChannel, async (event, ...args: unknown[]) => {
     validateAppSender(event, window, rendererUrl)
@@ -43,8 +44,22 @@ export function registerVkView(window: BrowserWindow, rendererUrl: string, view:
     return view.music(command)
   })
 
+  ipcMain.handle(vkSaveChannel, async (event, ...args: unknown[]) => {
+    validateAppSender(event, window, rendererUrl)
+    if (args.length || saving || clearingSession || logoutRequired) return 'unavailable'
+    saving = true
+    try {
+      return await view.saveTrack()
+    } catch {
+      return 'failed'
+    } finally {
+      saving = false
+    }
+  })
+
   window.once('closed', () => {
     ipcMain.removeHandler(vkViewChannel)
     ipcMain.removeHandler(vkMusicChannel)
+    ipcMain.removeHandler(vkSaveChannel)
   })
 }

@@ -1,11 +1,14 @@
 import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import { app, session, WebContentsView } from 'electron'
+import { app, dialog, session, WebContentsView } from 'electron'
 import type { BrowserWindow, Session } from 'electron'
+import { vkReadTrack } from '../../shared/vk-music'
 import type { VkMusicCommand, VkMusicResult } from '../../shared/vk-music'
-import type { VkSessionMode, VkSessionNotice } from '../../shared/vk-view'
-import { commandVkMusic } from './music'
-import { isAllowedVkNavigation, vkMusicUrl } from './navigation'
+import type { VkSaveResult, VkSessionMode, VkSessionNotice } from '../../shared/vk-view'
+import { mediaUrl } from './dash'
+import { commandVkMusic, requestVkPage } from './music'
+import { isAllowedVkNavigation, isVkMusicPage, vkMusicUrl } from './navigation'
+import { publishTrack, readSnapshot, resolveTrack } from './save-track'
 import { getVkSessionMode } from './session-protection'
 
 export const vkToolbarHeight = 64
@@ -17,6 +20,8 @@ export class VkView {
   private mode?: Promise<VkSessionMode>
   private openRequest = 0
   private clearingSession?: Promise<VkSessionNotice | void>
+  private readonly manifests = new Set<string>()
+  private page = new AbortController()
 
   constructor(private readonly window: BrowserWindow) {
     this.window.on('resize', () => this.resize())
@@ -56,6 +61,10 @@ export class VkView {
     }
     view.webContents.on('will-frame-navigate', guardNavigation)
     view.webContents.on('will-redirect', guardNavigation)
+    view.webContents.on('did-start-navigation', (event) => {
+      if (event.isMainFrame && !event.isSameDocument) this.resetMedia()
+    })
+    view.webContents.on('render-process-gone', () => this.resetMedia())
     view.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
 
     this.view = view
@@ -74,6 +83,7 @@ export class VkView {
 
   close(): void {
     this.openRequest++
+    this.resetMedia()
     if (!this.view) return
 
     const view = this.view
@@ -97,6 +107,34 @@ export class VkView {
 
   music(command: VkMusicCommand): Promise<VkMusicResult> {
     return commandVkMusic(this.view?.webContents, command)
+  }
+
+  async saveTrack(): Promise<VkSaveResult> {
+    const contents = this.view?.webContents
+    const browserSession = this.browserSession
+    if (!contents || !browserSession) return 'unavailable'
+    const signal = this.page.signal
+    const snapshot = readSnapshot(await requestVkPage(contents, vkReadTrack))
+    const manifests = [...this.manifests].reverse()
+    if (!snapshot || !manifests.length || signal.aborted) return 'unavailable'
+
+    const { canceled, filePaths } = await dialog.showOpenDialog(this.window, {
+      title: 'Выбрать папку для трека',
+      properties: ['openDirectory', 'createDirectory'],
+    })
+    if (canceled || !filePaths[0]) return 'canceled'
+    signal.throwIfAborted()
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(45_000)])
+    const audio = await resolveTrack(browserSession.fetch.bind(browserSession), manifests, snapshot, deadline)
+    if (!audio) return 'unavailable'
+    await publishTrack(filePaths[0], audio, deadline)
+    return 'saved'
+  }
+
+  private resetMedia(): void {
+    this.manifests.clear()
+    this.page.abort()
+    this.page = new AbortController()
   }
 
   private async clearSession(): Promise<VkSessionNotice | void> {
@@ -129,6 +167,17 @@ export class VkView {
     browserSession.webRequest.onBeforeRequest((request, callback) => {
       const isDocument = request.resourceType === 'mainFrame' || request.resourceType === 'subFrame'
       callback({ cancel: isDocument && !isAllowedVkNavigation(request.url) })
+    })
+    browserSession.webRequest.onResponseStarted({ urls: ['https://*.okcdn.ru/*'] }, (response) => {
+      const contents = this.view?.webContents
+      if (!contents || response.webContentsId !== contents.id || !isVkMusicPage(contents.getURL()) ||
+        response.method !== 'GET' || response.statusCode !== 200 || !mediaUrl(response.url)) return
+      const mime = Object.entries(response.responseHeaders ?? {})
+        .find(([name]) => name.toLowerCase() === 'content-type')?.[1][0]?.split(';')[0].trim().toLowerCase()
+      if (mime !== 'application/dash+xml') return
+      this.manifests.delete(response.url)
+      this.manifests.add(response.url)
+      if (this.manifests.size > 4) this.manifests.delete(this.manifests.values().next().value!)
     })
     browserSession.setPermissionCheckHandler(() => false)
     browserSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))

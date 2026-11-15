@@ -15,9 +15,9 @@ const unavailable: VkMusicResult = {
 const playbackStates = new Set<VkMusicState['mix']>(['unavailable', 'paused', 'playing', 'loading'])
 const commandTimeoutMs = 3000
 
-export async function commandVkMusic(contents: WebContents | undefined, command: VkMusicCommand): Promise<VkMusicResult> {
+export async function requestVkPage(contents: WebContents | undefined, command: VkPageRequest['command']): Promise<unknown> {
   if (!contents || contents.isDestroyed() || !isVkMusicPage(contents.getURL())) {
-    return unavailable
+    return undefined
   }
 
   const frame = contents.mainFrame
@@ -29,7 +29,7 @@ export async function commandVkMusic(contents: WebContents | undefined, command:
     timer = setTimeout(() => resolve(undefined), commandTimeoutMs)
   })
   try {
-    const reply = new Promise<VkMusicResult | undefined>((resolve) => {
+    const reply = new Promise<unknown>((resolve) => {
       port1.once('message', (event) => resolve(event.data))
       port1.once('close', () => resolve(undefined))
       port1.start()
@@ -38,28 +38,34 @@ export async function commandVkMusic(contents: WebContents | undefined, command:
     frame.postMessage(vkPageRequestChannel, request, [port2])
     const result = await Promise.race([reply, timeout])
 
-    if (contents.isDestroyed() || frame !== contents.mainFrame || !isVkMusicPage(contents.getURL()) ||
-      !result || !playbackStates.has(result.state?.mix)) {
-      return unavailable
+    if (contents.isDestroyed() || frame !== contents.mainFrame || new URL(contents.getURL()).origin !== origin ||
+      !isVkMusicPage(contents.getURL())) {
+      return undefined
     }
 
-    return {
-      dispatched: result.dispatched === true,
-      state: {
-        mix: result.state.mix,
-        mixSettingsVisible: result.state.mixSettingsVisible === true,
-        collections: {
-          forYou: result.state.collections?.forYou === true,
-          discoveries: result.state.collections?.discoveries === true,
-          newReleases: result.state.collections?.newReleases === true,
-          genres: result.state.collections?.genres === true,
-        },
-      },
-    }
+    return result
   } catch {
-    return unavailable
+    return undefined
   } finally {
     clearTimeout(timer)
     port1.close()
+  }
+}
+
+export async function commandVkMusic(contents: WebContents | undefined, command: VkMusicCommand): Promise<VkMusicResult> {
+  const result = await requestVkPage(contents, command) as VkMusicResult | undefined
+  if (!result || !playbackStates.has(result.state?.mix)) return unavailable
+  return {
+    dispatched: result.dispatched === true,
+    state: {
+      mix: result.state.mix,
+      mixSettingsVisible: result.state.mixSettingsVisible === true,
+      collections: {
+        forYou: result.state.collections?.forYou === true,
+        discoveries: result.state.collections?.discoveries === true,
+        newReleases: result.state.collections?.newReleases === true,
+        genres: result.state.collections?.genres === true,
+      },
+    },
   }
 }

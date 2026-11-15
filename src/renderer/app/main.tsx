@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { LocalTrack } from '../../shared/local-track'
 import type { VkMusicCommand } from '../../shared/vk-music'
-import type { AppBridge, VkSessionMode, VkViewCommand } from '../../shared/vk-view'
+import type { AppBridge, VkSaveResult, VkSessionMode, VkViewCommand } from '../../shared/vk-view'
 
 declare global {
   interface Window {
@@ -20,6 +20,11 @@ const copy = {
   mixUnavailable: 'Микс недоступен',
   mixSettings: 'Настройки микса',
   mixSettingsUnavailable: 'Настройки недоступны',
+  save: 'Сохранить трек',
+  saving: 'Сохраняем…',
+  saved: 'Трек сохранён',
+  saveUnavailable: 'Трек недоступен для сохранения',
+  saveFailed: 'Не удалось сохранить трек',
   chooseLocal: 'Выбрать локальный M4A',
   localPlayback: 'Локальный трек',
   localUnavailable: 'Файл недоступен. Выберите его снова.',
@@ -39,6 +44,8 @@ function App() {
   const [sessionMode, setSessionMode] = useState<VkSessionMode>()
   const [mixPending, setMixPending] = useState(false)
   const [unavailableMixCommand, setUnavailableMixCommand] = useState<VkMusicCommand>()
+  const [saving, setSaving] = useState(false)
+  const [saveResult, setSaveResult] = useState<VkSaveResult>()
   const [track, setTrack] = useState<LocalTrack | null>(null)
   const [trackPending, setTrackPending] = useState(true)
   const [trackUnavailable, setTrackUnavailable] = useState(false)
@@ -60,6 +67,7 @@ function App() {
     const currentRequest = ++request.current
     setMixPending(false)
     setUnavailableMixCommand(undefined)
+    setSaveResult(undefined)
     setPending(command)
     if (command === 'open') {
       audio.current?.pause()
@@ -106,6 +114,23 @@ function App() {
     }
   }
 
+  async function saveTrack() {
+    const viewRequest = request.current
+    setSaving(true)
+    setSaveResult(undefined)
+    try {
+      const result = await window.vkMusic.saveVkTrack()
+      if (request.current === viewRequest) setSaveResult(result)
+    } catch {
+      if (request.current === viewRequest) setSaveResult('failed')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const saveStatus = saveResult === 'saved' ? copy.saved : saveResult === 'unavailable' ? copy.saveUnavailable
+    : saveResult === 'failed' ? copy.saveFailed : ''
+
   return (
     <main>
       <header className="toolbar">
@@ -134,6 +159,10 @@ function App() {
             >
               {unavailableMixCommand === 'open-mix-settings' ? copy.mixSettingsUnavailable : copy.mixSettings}
             </button>
+            <button type="button" disabled={!open || pending !== null || saving} onClick={() => void saveTrack()}>
+              {saving ? copy.saving : copy.save}
+            </button>
+            <span className="save-status" role="status">{saveStatus}</span>
           </>
         )}
         <button
