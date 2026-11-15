@@ -5,7 +5,7 @@ import type { VkViewCommand } from '../../shared/vk-view'
 import type { VkView } from '../vk/view'
 
 export function registerVkView(window: BrowserWindow, rendererUrl: string, view: VkView): void {
-  let busy = false
+  let clearingSession = false
   let logoutRequired = false
 
   ipcMain.handle(vkViewChannel, async (event, ...args: unknown[]) => {
@@ -17,11 +17,11 @@ export function registerVkView(window: BrowserWindow, rendererUrl: string, view:
     }
 
     const command = args[0] as VkViewCommand
-    if (busy || (logoutRequired && command === 'open')) {
+    if (clearingSession || (logoutRequired && command === 'open')) {
       throw new Error('VK view is unavailable.')
     }
 
-    busy = true
+    if (command === 'logout') clearingSession = true
     try {
       await view[command]()
       if (command === 'logout') logoutRequired = false
@@ -29,7 +29,7 @@ export function registerVkView(window: BrowserWindow, rendererUrl: string, view:
       if (command === 'logout') logoutRequired = true
       throw new Error('VK view command failed.')
     } finally {
-      busy = false
+      if (command === 'logout') clearingSession = false
     }
   })
 

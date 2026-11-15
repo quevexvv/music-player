@@ -32,11 +32,7 @@ async function createWindow(): Promise<void> {
   window.webContents.on('will-redirect', (event) => event.preventDefault())
   registerVkView(window, rendererUrl.href, new VkView(window))
 
-  if (!app.isPackaged && devUrl) {
-    await window.loadURL(rendererUrl.href)
-  } else {
-    await window.loadFile(rendererFile)
-  }
+  await window.loadURL(rendererUrl.href)
 }
 
 void app.whenReady().then(createWindow).catch(() => {

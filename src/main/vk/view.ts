@@ -42,8 +42,10 @@ export class VkView {
     try {
       await view.webContents.loadURL(vkMusicUrl)
     } catch {
-      this.close()
-      throw new Error('Could not open VK Music.')
+      if (this.view === view) {
+        this.close()
+        throw new Error('Could not open VK Music.')
+      }
     }
   }
 

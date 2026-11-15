@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { AppBridge, VkViewCommand } from '../../shared/vk-view'
 
@@ -21,22 +21,27 @@ const copy = {
 function App() {
   const [open, setOpen] = useState(false)
   const [hasSession, setHasSession] = useState(false)
-  const [busy, setBusy] = useState(false)
+  const [pending, setPending] = useState<VkViewCommand | null>(null)
   const [error, setError] = useState('')
+  const request = useRef(0)
+  const visible = open || pending === 'open'
 
   async function changeView(command: VkViewCommand) {
-    setBusy(true)
+    const currentRequest = ++request.current
+    setPending(command)
+    if (command === 'open') setHasSession(true)
     setError('')
     try {
       await window.vkMusic.commandVkView(command)
+      if (currentRequest !== request.current) return
       setOpen(command === 'open')
-      if (command !== 'close') setHasSession(command === 'open')
+      if (command === 'logout') setHasSession(false)
     } catch {
+      if (currentRequest !== request.current) return
       setOpen(false)
-      setHasSession(true)
       setError(command === 'logout' ? copy.logoutError : copy.openError)
     } finally {
-      setBusy(false)
+      if (currentRequest === request.current) setPending(null)
     }
   }
 
@@ -44,10 +49,14 @@ function App() {
     <main>
       <header className="toolbar">
         <h1>{copy.title}</h1>
-        <button type="button" disabled={busy} onClick={() => void changeView(open ? 'close' : 'open')}>
-          {open ? copy.close : copy.open}
+        <button
+          type="button"
+          disabled={pending === 'logout' || pending === 'close'}
+          onClick={() => void changeView(visible ? 'close' : 'open')}
+        >
+          {visible ? copy.close : copy.open}
         </button>
-        <button type="button" disabled={busy || !hasSession} onClick={() => void changeView('logout')}>
+        <button type="button" disabled={pending !== null || !hasSession} onClick={() => void changeView('logout')}>
           {copy.logout}
         </button>
       </header>

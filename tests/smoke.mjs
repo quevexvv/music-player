@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import process from 'node:process'
 import { clearTimeout, setTimeout } from 'node:timers'
-import { app, session } from 'electron'
+import { app, session, webContents } from 'electron'
 
 delete process.env.ELECTRON_RENDERER_URL
 app.setPath('userData', mkdtempSync(join(tmpdir(), 'vk-music-smoke-')))
@@ -32,6 +32,11 @@ app.once('quit', (_event, exitCode) => {
 
 app.once('browser-window-created', (_event, window) => {
   window.webContents.once('did-finish-load', () => {
+    if (webContents.getAllWebContents().some((contents) => contents !== window.webContents)) {
+      console.error('Unexpected web contents during offline startup.')
+      app.exit(1)
+      return
+    }
     void window.webContents.executeJavaScript(`
       new Promise((resolve) => {
         const observer = new MutationObserver(check)
@@ -51,10 +56,14 @@ app.once('browser-window-created', (_event, window) => {
   })
 })
 
+function disableNetwork(browserSession) {
+  browserSession.enableNetworkEmulation({ offline: true })
+}
+
+app.on('session-created', disableNetwork)
+
 void app.whenReady().then(async () => {
-  session.defaultSession.webRequest.onBeforeRequest((details, callback) => {
-    callback({ cancel: !details.url.startsWith('file:') })
-  })
+  disableNetwork(session.defaultSession)
   await import('../out/main/index.js')
 }).catch(() => {
   console.error('Could not start the bundled application.')
