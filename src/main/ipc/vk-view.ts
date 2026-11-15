@@ -1,0 +1,37 @@
+import { ipcMain } from 'electron'
+import type { BrowserWindow } from 'electron'
+import { vkViewChannel, vkViewCommands } from '../../shared/vk-view'
+import type { VkViewCommand } from '../../shared/vk-view'
+import type { VkView } from '../vk/view'
+
+export function registerVkView(window: BrowserWindow, rendererUrl: string, view: VkView): void {
+  let busy = false
+  let logoutRequired = false
+
+  ipcMain.handle(vkViewChannel, async (event, ...args: unknown[]) => {
+    const frame = event.senderFrame
+    if (event.sender !== window.webContents ||
+      !frame || frame !== window.webContents.mainFrame || frame.url !== rendererUrl ||
+      args.length !== 1 || !vkViewCommands.some((command) => command === args[0])) {
+      throw new Error('Invalid VK view command.')
+    }
+
+    const command = args[0] as VkViewCommand
+    if (busy || (logoutRequired && command === 'open')) {
+      throw new Error('VK view is unavailable.')
+    }
+
+    busy = true
+    try {
+      await view[command]()
+      if (command === 'logout') logoutRequired = false
+    } catch {
+      if (command === 'logout') logoutRequired = true
+      throw new Error('VK view command failed.')
+    } finally {
+      busy = false
+    }
+  })
+
+  window.once('closed', () => ipcMain.removeHandler(vkViewChannel))
+}

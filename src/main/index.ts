@@ -1,10 +1,22 @@
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { app, BrowserWindow } from 'electron'
+import { registerVkView } from './ipc/vk-view'
+import { VkView } from './vk/view'
 
 async function createWindow(): Promise<void> {
+  const rendererFile = join(__dirname, '../renderer/index.html')
+  const devUrl = !app.isPackaged && process.env.ELECTRON_RENDERER_URL
+  const rendererUrl = devUrl ? new URL(devUrl) : pathToFileURL(rendererFile)
+  if (devUrl && (rendererUrl.protocol !== 'http:' || rendererUrl.hostname !== '127.0.0.1' ||
+    rendererUrl.username || rendererUrl.password)) {
+    throw new Error('The development renderer must use loopback HTTP.')
+  }
+
   const window = new BrowserWindow({
     width: 960,
     height: 640,
+    minWidth: 560,
     webPreferences: {
       preload: join(__dirname, '../preload/app.js'),
       sandbox: true,
@@ -14,15 +26,16 @@ async function createWindow(): Promise<void> {
     },
   })
 
+  window.setMenu(null)
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-frame-navigate', (event) => event.preventDefault())
   window.webContents.on('will-redirect', (event) => event.preventDefault())
+  registerVkView(window, rendererUrl.href, new VkView(window))
 
-  const devUrl = process.env.ELECTRON_RENDERER_URL
   if (!app.isPackaged && devUrl) {
-    await window.loadURL(devUrl)
+    await window.loadURL(rendererUrl.href)
   } else {
-    await window.loadFile(join(__dirname, '../renderer/index.html'))
+    await window.loadFile(rendererFile)
   }
 }
 
