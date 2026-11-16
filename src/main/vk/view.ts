@@ -11,7 +11,7 @@ import { isAllowedVkNavigation, isVkMusicPage, vkMusicUrl } from './navigation'
 import { publishTrack, readSnapshot, resolveTrack } from './save-track'
 import { getVkSessionMode } from './session-protection'
 
-export const vkToolbarHeight = 64
+const vkToolbarHeight = 112
 const savedPartition = 'vk-protected'
 
 export class VkView {

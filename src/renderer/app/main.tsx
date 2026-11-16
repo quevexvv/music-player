@@ -3,6 +3,10 @@ import { createRoot } from 'react-dom/client'
 import type { LocalTrack } from '../../shared/local-track'
 import type { VkMusicCommand } from '../../shared/vk-music'
 import type { AppBridge, VkSaveResult, VkSessionMode, VkViewCommand } from '../../shared/vk-view'
+import styles from './shell.module.css'
+
+const sections = ['online', 'offline', 'downloads', 'settings'] as const
+type Section = typeof sections[number]
 
 declare global {
   interface Window {
@@ -12,6 +16,12 @@ declare global {
 
 const copy = {
   title: 'VK Music',
+  navigation: 'Разделы',
+  sections: { online: 'Онлайн', offline: 'Офлайн', downloads: 'Загрузки', settings: 'Настройки' },
+  library: 'Локальная библиотека',
+  noTrack: 'Выберите M4A, чтобы слушать музыку без сети.',
+  downloads: 'Сохранить текущий трек можно в разделе «Онлайн».',
+  settings: 'Сеанс VK',
   open: 'Открыть VK Музыку',
   close: 'Закрыть VK Музыку',
   logout: 'Выйти из VK',
@@ -37,6 +47,7 @@ const copy = {
 }
 
 function App() {
+  const [section, setSection] = useState<Section>('offline')
   const [open, setOpen] = useState(false)
   const [hasSession, setHasSession] = useState(false)
   const [pending, setPending] = useState<VkViewCommand | null>(null)
@@ -89,6 +100,11 @@ function App() {
     }
   }
 
+  function navigate(next: Section) {
+    if (section === 'online' && next !== 'online' && visible) void changeView('close')
+    setSection(next)
+  }
+
   async function chooseLocalTrack() {
     setTrackPending(true)
     setTrackUnavailable(false)
@@ -132,18 +148,25 @@ function App() {
     : saveResult === 'failed' ? copy.saveFailed : ''
 
   return (
-    <main>
-      <header className="toolbar">
-        <h1>{copy.title}</h1>
-        <button
-          type="button"
-          disabled={pending === 'logout' || pending === 'close' || trackPending}
-          onClick={() => void changeView(visible ? 'close' : 'open')}
-        >
-          {visible ? copy.close : copy.open}
-        </button>
-        {visible && (
-          <>
+    <>
+      <header className={styles.header}>
+        <div className={styles.navigation}>
+          <h1>{copy.title}</h1>
+          <nav aria-label={copy.navigation}>
+            {sections.map((item) => (
+              <button key={item} type="button" aria-current={section === item ? 'page' : undefined}
+                onClick={() => navigate(item)}>
+                {copy.sections[item]}
+              </button>
+            ))}
+          </nav>
+        </div>
+        {section === 'online' && visible && (
+          <div className={styles.actions}>
+            <button type="button" disabled={pending === 'close' || pending === 'logout'}
+              onClick={() => void changeView('close')}>
+              {copy.close}
+            </button>
             <button
               type="button"
               title={copy.mixAction}
@@ -162,32 +185,53 @@ function App() {
             <button type="button" disabled={!open || pending !== null || saving} onClick={() => void saveTrack()}>
               {saving ? copy.saving : copy.save}
             </button>
-            <span className="save-status" role="status">{saveStatus}</span>
-          </>
+            <span className={styles.saveStatus} role="status">{saveStatus}</span>
+          </div>
         )}
-        <button
-          type="button"
-          disabled={pending !== null || (!hasSession && sessionMode !== 'persistent')}
-          onClick={() => void changeView('logout')}
-        >
-          {copy.logout}
-        </button>
       </header>
-      <p className="status" role="status">{error || copy[sessionMode ?? 'checking']}</p>
-      {!visible && pending === null && (
-        <section className="status" aria-label={copy.localPlayback}>
-          <button type="button" disabled={trackPending} onClick={() => void chooseLocalTrack()}>
-            {copy.chooseLocal}
-          </button>
-          {track && <p className="local-track-name">{track.name}</p>}
-          {track?.url && !trackUnavailable && (
-            <audio ref={audio} controls preload="metadata" src={track.url}
-              onError={() => setTrackUnavailable(true)} />
-          )}
-          {(trackUnavailable || (track && !track.url)) && <p role="status">{copy.localUnavailable}</p>}
-        </section>
-      )}
-    </main>
+      <main className={styles.content} hidden={section === 'online' && visible}>
+        {section === 'online' && (
+          <section>
+            <h2>{copy.sections.online}</h2>
+            <button type="button" disabled={pending !== null || trackPending}
+              onClick={() => void changeView('open')}>{copy.open}</button>
+            <p role="status">{error || copy[sessionMode ?? 'checking']}</p>
+          </section>
+        )}
+        {section === 'offline' && (
+          <section>
+            <h2>{copy.library}</h2>
+            {!track && !trackUnavailable && !trackPending && <p>{copy.noTrack}</p>}
+            <button type="button" disabled={trackPending || pending !== null}
+              onClick={() => void chooseLocalTrack()}>{copy.chooseLocal}</button>
+            {track && (
+              <div className={styles.track}>
+                <p>{track.name}</p>
+                {track.url && !trackUnavailable && pending === null && (
+                  <audio ref={audio} controls preload="metadata" src={track.url}
+                    aria-label={copy.localPlayback} onError={() => setTrackUnavailable(true)} />
+                )}
+              </div>
+            )}
+            {(trackUnavailable || (track && !track.url)) && <p role="status">{copy.localUnavailable}</p>}
+          </section>
+        )}
+        {section === 'downloads' && (
+          <section>
+            <h2>{copy.sections.downloads}</h2>
+            <p>{copy.downloads}</p>
+          </section>
+        )}
+        {section === 'settings' && (
+          <section>
+            <h2>{copy.settings}</h2>
+            <p role="status">{error || copy[sessionMode ?? 'checking']}</p>
+            <button type="button" disabled={pending !== null || (!hasSession && sessionMode !== 'persistent')}
+              onClick={() => void changeView('logout')}>{copy.logout}</button>
+          </section>
+        )}
+      </main>
+    </>
   )
 }
 

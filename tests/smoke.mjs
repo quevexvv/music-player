@@ -4,6 +4,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import process from 'node:process'
+import assert from 'node:assert/strict'
 import { clearTimeout, setTimeout } from 'node:timers'
 import { app, session, webContents } from 'electron'
 
@@ -54,9 +55,34 @@ app.once('browser-window-created', (_event, window) => {
     `).then(async () => {
       const mode = await window.webContents.executeJavaScript('window.vkMusic.commandVkView("status")')
       if (mode !== 'temporary') throw new Error('Unexpected saved session without a verified key store.')
+      const navigation = await window.webContents.executeJavaScript(`
+        (async () => {
+          const buttons = [...document.querySelectorAll('nav button')]
+          const frames = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+          const selected = () => document.querySelector('nav [aria-current="page"]')?.textContent
+          const result = [selected()]
+          for (const button of buttons) {
+            button.focus()
+            button.click()
+            await frames()
+            result.push([selected(), document.querySelector('main h2')?.textContent, document.activeElement === button])
+          }
+          return result
+        })()
+      `)
+      assert.deepEqual(navigation, [
+        'Офлайн',
+        ['Онлайн', 'Онлайн', true],
+        ['Офлайн', 'Локальная библиотека', true],
+        ['Загрузки', 'Загрузки', true],
+        ['Настройки', 'Сеанс VK', true],
+      ])
       loaded = true
       window.close()
-    }).catch(() => app.exit(1))
+    }).catch((error) => {
+      console.error(error)
+      app.exit(1)
+    })
   })
 })
 

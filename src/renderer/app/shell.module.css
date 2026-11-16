@@ -1,0 +1,119 @@
+:global(:root) {
+  color-scheme: dark;
+  --background: #111317;
+  --surface: #16191d;
+  --border: #272c30;
+  --selected: #28332f;
+  --text: #f2f4f3;
+  --muted: #9aa2a5;
+  --accent: #bed9c8;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --radius: 8px;
+}
+
+:global(body) {
+  margin: 0;
+  background: var(--background);
+  color: var(--text);
+  font: 14px/1.5 Inter, system-ui, sans-serif;
+}
+
+.header {
+  background: var(--surface);
+}
+
+.navigation,
+.actions {
+  box-sizing: border-box;
+  height: 56px;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0 var(--space-4);
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+  white-space: nowrap;
+}
+
+.navigation h1 {
+  font-size: 18px;
+  margin: 0 var(--space-2) 0 0;
+}
+
+.navigation nav {
+  display: flex;
+  gap: var(--space-1);
+}
+
+.header button,
+.content button {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: var(--space-1) var(--space-2);
+  min-height: 32px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+}
+
+.header button:not(:disabled),
+.content button:not(:disabled) {
+  cursor: pointer;
+}
+
+.header button:hover:not(:disabled),
+.content button:hover:not(:disabled),
+.header button[aria-current] {
+  background: var(--selected);
+  border-color: var(--accent);
+}
+
+.header button:focus-visible,
+.content button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.header button:disabled,
+.content button:disabled {
+  opacity: 0.55;
+}
+
+.content {
+  padding: var(--space-6);
+}
+
+.content section {
+  box-sizing: border-box;
+  max-width: 680px;
+  padding: var(--space-6);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.content h2 {
+  margin: 0 0 var(--space-4);
+  font-size: 22px;
+}
+
+.content p,
+.saveStatus {
+  color: var(--muted);
+}
+
+.saveStatus:empty {
+  display: none;
+}
+
+.track {
+  margin-top: var(--space-4);
+  overflow-wrap: anywhere;
+}
+
+.track audio {
+  width: min(100%, 360px);
+}
