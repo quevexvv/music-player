@@ -1,26 +1,5 @@
-:global(:root) {
-  color-scheme: dark;
-  --background: #111317;
-  --surface: #16191d;
-  --border: #272c30;
-  --selected: #28332f;
-  --text: #f2f4f3;
-  --muted: #9aa2a5;
-  --accent: #bed9c8;
-  --space-1: 4px;
-  --space-2: 8px;
-  --space-4: 16px;
-  --space-6: 24px;
-  --radius: 8px;
-}
-
-:global(body) {
-  margin: 0;
-  background: var(--background);
-  color: var(--text);
-  font: 14px/1.5 Inter, system-ui, sans-serif;
-}
-
+/* Hallmark · scope: app · genre: atmospheric
+ * built: the project · redesign: polish · v2.0.0 */
 .header {
   background: var(--surface);
 }
@@ -32,7 +11,7 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  padding: 0 var(--space-4);
+  padding: 0 var(--space-6);
   border-bottom: 1px solid var(--border);
   overflow-x: auto;
   white-space: nowrap;
@@ -40,6 +19,9 @@
 
 .navigation h1 {
   font-size: 18px;
+  min-width: 0;
+  overflow-wrap: break-word;
+  text-wrap: balance;
   margin: 0 var(--space-2) 0 0;
 }
 
@@ -50,11 +32,11 @@
 
 .header button,
 .content button {
-  border: 1px solid var(--border);
+  border: 1px solid var(--control-border);
   border-radius: var(--radius);
   padding: var(--space-1) var(--space-2);
-  min-height: 32px;
-  background: var(--surface);
+  min-height: 36px;
+  background: transparent;
   color: var(--text);
   font: inherit;
 }
@@ -71,8 +53,32 @@
   border-color: var(--accent);
 }
 
+.header button:active:not(:disabled),
+.content button:active:not(:disabled) {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.content button.primary:not(:disabled) {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--background);
+  font-weight: 600;
+}
+
+.content button.primary:hover:not(:disabled) {
+  background: var(--text);
+  border-color: var(--text);
+}
+
+.content button.primary:active:not(:disabled) {
+  background: var(--muted);
+  border-color: var(--muted);
+}
+
 .header button:focus-visible,
-.content button:focus-visible {
+.content button:focus-visible,
+.track audio:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
@@ -83,21 +89,22 @@
 }
 
 .content {
+  box-sizing: border-box;
+  max-width: 1120px;
+  margin-inline: auto;
   padding: var(--space-6);
 }
 
 .content section {
-  box-sizing: border-box;
   max-width: 680px;
-  padding: var(--space-6);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--surface);
 }
 
 .content h2 {
   margin: 0 0 var(--space-4);
   font-size: 22px;
+  min-width: 0;
+  overflow-wrap: break-word;
+  text-wrap: balance;
 }
 
 .content p,
@@ -110,10 +117,28 @@
 }
 
 .track {
-  margin-top: var(--space-4);
+  margin-top: var(--space-6);
+  border-top: 1px solid var(--border);
   overflow-wrap: anywhere;
 }
 
 .track audio {
   width: min(100%, 360px);
+}
+
+@media (max-width: 480px) {
+  .navigation {
+    height: auto;
+    flex-wrap: wrap;
+    padding: var(--space-2) var(--space-4);
+  }
+
+  .navigation nav {
+    max-width: 100%;
+    flex-wrap: wrap;
+  }
+
+  .content {
+    padding-inline: var(--space-4);
+  }
 }

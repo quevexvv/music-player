@@ -212,7 +212,7 @@ function App() {
         {section === 'online' && (
           <section>
             <h2>{copy.sections.online}</h2>
-            <button type="button" disabled={pending !== null || trackPending}
+            <button className={styles.primary} type="button" disabled={pending !== null || trackPending}
               onClick={() => void changeView('open')}>{copy.open}</button>
             <p role="status">{error || copy[sessionMode ?? 'checking']}</p>
           </section>
@@ -220,7 +220,7 @@ function App() {
         <section hidden={section !== 'offline'}>
           <h2>{copy.library}</h2>
           {!track && !trackUnavailable && !trackPending && <p>{copy.noTrack}</p>}
-          <button type="button" disabled={trackPending || pending !== null}
+          <button className={styles.primary} type="button" disabled={trackPending || pending !== null}
             onClick={() => void chooseLocalTrack()}>{copy.chooseLocal}</button>
           {track && (
             <div className={styles.track}>
