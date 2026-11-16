@@ -1,0 +1,82 @@
+import assert from 'node:assert/strict'
+import { Buffer } from 'node:buffer'
+import { setTimeout } from 'node:timers/promises'
+import { session, webContents } from 'electron'
+
+export function createTestTone() {
+  const rate = 8_000
+  const samples = rate * 2
+  const wav = Buffer.alloc(44 + samples * 2)
+  wav.write('RIFF', 0)
+  wav.writeUInt32LE(wav.length - 8, 4)
+  wav.write('WAVEfmt ', 8)
+  wav.writeUInt32LE(16, 16)
+  wav.writeUInt16LE(1, 20)
+  wav.writeUInt16LE(1, 22)
+  wav.writeUInt32LE(rate, 24)
+  wav.writeUInt32LE(rate * 2, 28)
+  wav.writeUInt16LE(2, 32)
+  wav.writeUInt16LE(16, 34)
+  wav.write('data', 36)
+  wav.writeUInt32LE(samples * 2, 40)
+  for (let index = 0; index < samples; index++) {
+    wav.writeInt16LE(Math.round(3000 * Math.sin(2 * Math.PI * 440 * index / rate)), 44 + 2 * index)
+  }
+  return wav
+}
+
+async function waitUntil(predicate) {
+  for (let index = 0; index < 100; index++) {
+    if (await predicate()) return
+    await setTimeout(25)
+  }
+  assert.fail('Playback state did not change within the expected time.')
+}
+
+export async function checkPlayback(window, sample) {
+  const browserSession = session.fromPartition('vk', { cache: false })
+  const tone = sample.toString('base64')
+  browserSession.protocol.handle('https', () => new globalThis.Response(
+    `<audio loop src="data:audio/wav;base64,${tone}"></audio>`,
+    { headers: { 'content-type': 'text/html' } },
+  ))
+  const local = window.webContents
+  const run = (script) => local.executeJavaScript(script, true)
+  const audio = 'document.querySelector("audio")'
+  const sourceReady = () => run(`Boolean(${audio}?.getAttribute("src"))`)
+  await waitUntil(sourceReady)
+  await run(`window.testAudio = ${audio}; window.testAudio.loop = true; window.testAudio.play()`)
+  await waitUntil(() => local.isCurrentlyAudible())
+
+  // With a negative acknowledgement, the next source must remain closed.
+  const command = (name) => run(`window.vkMusic.commandVkView("${name}")`)
+  await run('window.vkMusic.onStopLocalPlayback(() => false); void 0')
+  await assert.rejects(command('open'), /VK view command failed/)
+  assert.equal(webContents.getAllWebContents().some((contents) => contents !== local), false)
+  assert.equal(await run('window.testAudio.paused'), false)
+
+  // The real renderer registers its stop callback again after the reload.
+  const reloaded = new Promise((resolve) => local.once('did-finish-load', resolve))
+  window.reload()
+  await reloaded
+  await waitUntil(sourceReady)
+  await run(`window.testAudio = ${audio}; window.testAudio.loop = true; window.testAudio.play()`)
+  await waitUntil(() => local.isCurrentlyAudible())
+  await run('document.querySelector("nav button").click()')
+  await waitUntil(() => run('document.querySelector("main section:not([hidden]) button")?.disabled === false'))
+  await run('document.querySelector("main section:not([hidden]) button").click()')
+  await waitUntil(() => run('Array.from(document.querySelectorAll("header button")).some(button => button.textContent === "Сохранить трек" && !button.disabled)'))
+  assert.equal(await run('window.testAudio.paused && !window.testAudio.getAttribute("src")'), true)
+  assert.equal(local.isAudioMuted(), true)
+
+  const online = webContents.getAllWebContents().find((contents) => contents !== local)
+  assert.ok(online)
+  await online.executeJavaScript(`${audio}.play()`, true)
+  await waitUntil(() => online.isCurrentlyAudible())
+  await run('document.querySelectorAll("nav button")[1].click()')
+  await waitUntil(() => online.isDestroyed())
+  await waitUntil(sourceReady)
+  assert.equal(local.isAudioMuted(), false)
+  await run(`${audio}.play()`)
+  await waitUntil(() => local.isCurrentlyAudible())
+}

@@ -43,6 +43,8 @@ const copy = {
   persistent: 'Вход в VK сохраняется между запусками.',
   temporary: 'Текущий вход в VK действует до завершения приложения.',
   openError: 'Не удалось открыть VK Музыку. Проверьте подключение и попробуйте ещё раз.',
+  closeError: 'Не удалось переключить звук. Повторите попытку.',
+  retryLocal: 'Включить офлайн-воспроизведение',
   logoutError: 'Не удалось очистить сеанс VK. Повторите выход или перезапустите приложение.',
   savedSessionUnavailable: 'Временный сеанс закрыт. Для выхода из сохранённого сеанса откройте системное хранилище и перезапустите приложение.',
 }
@@ -62,8 +64,19 @@ function App() {
   const [trackPending, setTrackPending] = useState(true)
   const [trackUnavailable, setTrackUnavailable] = useState(false)
   const audio = useRef<HTMLAudioElement>(null)
+  const [localBlocked, setLocalBlocked] = useState(false)
   const request = useRef(0)
   const visible = open || pending === 'open'
+
+  useEffect(() => window.vkMusic.onStopLocalPlayback(() => {
+    setLocalBlocked(true)
+    const element = audio.current
+    if (!element) return true
+    element.pause()
+    element.removeAttribute('src')
+    element.load()
+    return element.paused
+  }), [])
 
   useEffect(() => {
     void window.vkMusic.commandVkView('status')
@@ -82,7 +95,6 @@ function App() {
     setSaveResult(undefined)
     setPending(command)
     if (command === 'open') {
-      audio.current?.pause()
       setHasSession(true)
     }
     setError('')
@@ -90,12 +102,18 @@ function App() {
       const notice = await window.vkMusic.commandVkView(command)
       if (currentRequest !== request.current) return
       setOpen(command === 'open')
+      if (command !== 'open') setLocalBlocked(false)
       if (command === 'logout') setHasSession(false)
       if (notice === 'saved-session-unavailable') setError(copy.savedSessionUnavailable)
     } catch {
       if (currentRequest !== request.current) return
+      if (command === 'open') {
+        const released = await window.vkMusic.commandVkView('close').then(() => true, () => false)
+        if (currentRequest !== request.current) return
+        if (released) setLocalBlocked(false)
+      }
       setOpen(false)
-      setError(command === 'logout' ? copy.logoutError : copy.openError)
+      setError(command === 'logout' ? copy.logoutError : command === 'close' ? copy.closeError : copy.openError)
     } finally {
       if (currentRequest === request.current) setPending(null)
     }
@@ -171,14 +189,14 @@ function App() {
             <button
               type="button"
               title={copy.mixAction}
-              disabled={pending === 'close' || pending === 'logout' || mixPending}
+              disabled={pending !== null || mixPending}
               onClick={() => void changeMix('toggle-mix')}
             >
               {unavailableMixCommand === 'toggle-mix' ? copy.mixUnavailable : copy.mix}
             </button>
             <button
               type="button"
-              disabled={pending === 'close' || pending === 'logout' || mixPending}
+              disabled={pending !== null || mixPending}
               onClick={() => void changeMix('open-mix-settings')}
             >
               {unavailableMixCommand === 'open-mix-settings' ? copy.mixSettingsUnavailable : copy.mixSettings}
@@ -199,24 +217,28 @@ function App() {
             <p role="status">{error || copy[sessionMode ?? 'checking']}</p>
           </section>
         )}
-        {section === 'offline' && (
-          <section>
-            <h2>{copy.library}</h2>
-            {!track && !trackUnavailable && !trackPending && <p>{copy.noTrack}</p>}
-            <button type="button" disabled={trackPending || pending !== null}
-              onClick={() => void chooseLocalTrack()}>{copy.chooseLocal}</button>
-            {track && (
-              <div className={styles.track}>
-                <p>{track.name}</p>
-                {track.url && !trackUnavailable && pending === null && (
-                  <audio ref={audio} controls preload="metadata" src={track.url}
-                    aria-label={copy.localPlayback} onError={() => setTrackUnavailable(true)} />
-                )}
-              </div>
-            )}
-            {(trackUnavailable || (track && !track.url)) && <p role="status">{copy.localUnavailable}</p>}
-          </section>
-        )}
+        <section hidden={section !== 'offline'}>
+          <h2>{copy.library}</h2>
+          {!track && !trackUnavailable && !trackPending && <p>{copy.noTrack}</p>}
+          <button type="button" disabled={trackPending || pending !== null}
+            onClick={() => void chooseLocalTrack()}>{copy.chooseLocal}</button>
+          {track && (
+            <div className={styles.track}>
+              <p>{track.name}</p>
+              {track.url && !trackUnavailable && !localBlocked && (
+                <audio ref={audio} controls preload="metadata" src={track.url}
+                  aria-label={copy.localPlayback} onError={() => setTrackUnavailable(true)} />
+              )}
+            </div>
+          )}
+          {(trackUnavailable || (track && !track.url)) && <p role="status">{copy.localUnavailable}</p>}
+          {localBlocked && pending === null && (
+            <>
+              <p role="status">{copy.closeError}</p>
+              <button type="button" onClick={() => void changeView('close')}>{copy.retryLocal}</button>
+            </>
+          )}
+        </section>
         {section === 'downloads' && (
           <section>
             <h2>{copy.sections.downloads}</h2>

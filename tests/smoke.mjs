@@ -69,7 +69,7 @@ app.once('browser-window-created', (_event, window) => {
             button.focus()
             button.click()
             await frames()
-            result.push([selected(), document.querySelector('main h2')?.textContent, document.activeElement === button])
+            result.push([selected(), document.querySelector('main section:not([hidden]) h2')?.textContent, document.activeElement === button])
           }
           return result
         })()

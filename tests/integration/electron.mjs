@@ -4,10 +4,11 @@ import { realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath, URL } from 'node:url'
 import { BrowserWindow, session } from 'electron'
+import { checkPlayback, createTestTone } from './playback.mjs'
 
 const id = randomUUID()
 const mediaUrl = `vk-local-audio://library/track/${id}`
-const sample = 'synthetic media bytes'
+const sample = createTestTone()
 
 export function prepareIntegration(profile) {
   profile = realpathSync(profile)
@@ -30,8 +31,8 @@ export async function checkIntegration(window) {
   const partial = await fetchMedia(mediaUrl, 'bytes=0-8')
   assert.equal(partial.status, 206)
   assert.equal(partial.headers.get('content-range'), `bytes 0-8/${sample.length}`)
-  assert.equal(await partial.text(), 'synthetic')
-  assert.equal((await fetchMedia(mediaUrl, 'bytes=999-')).status, 416)
+  assert.deepEqual(new Uint8Array(await partial.arrayBuffer()), new Uint8Array(sample.subarray(0, 9)))
+  assert.equal((await fetchMedia(mediaUrl, `bytes=${sample.length}-`)).status, 416)
   assert.equal((await fetchMedia(mediaUrl.replace(id, randomUUID()), 'bytes=0-8')).status, 404)
   assert.equal((await fetchMedia(mediaUrl.replace('library', 'outside'), 'bytes=0-8')).status, 404)
 
@@ -58,4 +59,5 @@ export async function checkIntegration(window) {
     otherRenderer.destroy()
     isolatedVk.destroy()
   }
+  await checkPlayback(window, sample)
 }

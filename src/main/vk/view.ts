@@ -16,6 +16,7 @@ const savedPartition = 'vk-protected'
 
 export class VkView {
   private view?: WebContentsView
+  private closing?: Promise<void>
   private browserSession?: Session
   private mode?: Promise<VkSessionMode>
   private openRequest = 0
@@ -42,6 +43,7 @@ export class VkView {
     if (this.view) return
 
     const request = ++this.openRequest
+    await this.closing
     const browserSession = await this.getSession()
     if (request !== this.openRequest) return
 
@@ -81,15 +83,33 @@ export class VkView {
     }
   }
 
+  stopPlayback(): Promise<void> | undefined {
+    this.close()
+    return this.closing
+  }
+
   close(): void {
     this.openRequest++
     this.resetMedia()
     if (!this.view) return
 
     const view = this.view
+    const contents = view.webContents
+    if (!contents.isDestroyed()) {
+      contents.setAudioMuted(true)
+      this.closing = new Promise<void>((resolve) => {
+        contents.once('destroyed', () => {
+          this.closing = undefined
+          resolve()
+        })
+      })
+    }
     this.view = undefined
-    this.window.contentView.removeChildView(view)
-    if (!view.webContents.isDestroyed()) view.webContents.close()
+    try {
+      this.window.contentView.removeChildView(view)
+    } finally {
+      if (!contents.isDestroyed()) contents.close({ waitForBeforeUnload: false })
+    }
   }
 
   logout(): Promise<VkSessionNotice | void> {
