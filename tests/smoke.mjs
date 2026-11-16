@@ -7,9 +7,13 @@ import process from 'node:process'
 import assert from 'node:assert/strict'
 import { clearTimeout, setTimeout } from 'node:timers'
 import { app, session, webContents } from 'electron'
+import { checkIntegration, prepareIntegration } from './integration/electron.mjs'
 
 delete process.env.ELECTRON_RENDERER_URL
-app.setPath('userData', mkdtempSync(join(tmpdir(), 'vk-music-smoke-')))
+const integration = process.argv.includes('--integration')
+const profile = mkdtempSync(join(tmpdir(), 'vk-music-smoke-'))
+app.setPath('userData', profile)
+if (integration) prepareIntegration(profile)
 app.commandLine.appendSwitch('disable-background-networking')
 if (process.platform === 'linux') app.commandLine.appendSwitch('password-store', 'basic')
 
@@ -29,7 +33,7 @@ app.on('will-quit', (event) => {
 app.once('quit', (_event, exitCode) => {
   clearTimeout(timeout)
   if (loaded && exitCode === 0) {
-    console.log('Offline startup smoke check passed.')
+    console.log(integration ? 'Electron IPC and media protocol checks passed.' : 'Offline startup smoke check passed.')
   }
 })
 
@@ -77,6 +81,7 @@ app.once('browser-window-created', (_event, window) => {
         ['Загрузки', 'Загрузки', true],
         ['Настройки', 'Сеанс VK', true],
       ])
+      if (integration) await checkIntegration(window)
       loaded = true
       window.close()
     }).catch((error) => {

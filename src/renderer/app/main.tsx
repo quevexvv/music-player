@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { LocalTrack } from '../../shared/local-track'
 import type { VkMusicCommand } from '../../shared/vk-music'
-import type { AppBridge, VkSaveResult, VkSessionMode, VkViewCommand } from '../../shared/vk-view'
+import type { AppBridge } from '../../shared/app-bridge'
+import type { VkSaveResult, VkSessionMode, VkViewCommand } from '../../shared/vk-view'
 import styles from './shell.module.css'
 
 const sections = ['online', 'offline', 'downloads', 'settings'] as const

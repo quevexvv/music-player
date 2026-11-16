@@ -29,9 +29,9 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
-      - name: Start the offline bundle on Linux
+      - name: Check offline startup and IPC on Linux
         if: runner.os == 'Linux'
-        run: xvfb-run -a npm run test:smoke
-      - name: Start the offline bundle on Windows
+        run: xvfb-run -a npm run test:integration
+      - name: Check offline startup and IPC on Windows
         if: runner.os == 'Windows'
-        run: npm run test:smoke
+        run: npm run test:integration

@@ -1,0 +1,61 @@
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { realpathSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath, URL } from 'node:url'
+import { BrowserWindow, session } from 'electron'
+
+const id = randomUUID()
+const mediaUrl = `vk-local-audio://library/track/${id}`
+const sample = 'synthetic media bytes'
+
+export function prepareIntegration(profile) {
+  profile = realpathSync(profile)
+  const path = join(profile, 'sample.m4a')
+  writeFileSync(path, sample)
+  writeFileSync(join(profile, 'local-track.json'), JSON.stringify({ id, path, directory: profile }))
+}
+
+export async function checkIntegration(window) {
+  const { webContents } = window
+  const appPreload = fileURLToPath(new URL('../../out/preload/app.js', import.meta.url))
+  const vkPreload = fileURLToPath(new URL('../../out/preload/vk.js', import.meta.url))
+  const read = (script) => webContents.executeJavaScript(script)
+  assert.deepEqual(await read('window.vkMusic.commandLocalTrack("current")'), { name: 'sample.m4a', url: mediaUrl })
+  await assert.rejects(read('window.vkMusic.commandLocalTrack({ path: "sample.m4a" })'), /Invalid local audio command/)
+  await assert.rejects(read('window.vkMusic.commandVkView("unknown")'), /Invalid VK view command/)
+  await assert.rejects(read('window.vkMusic.commandVkMusic("unknown")'), /Invalid or unavailable VK music command/)
+
+  const fetchMedia = (url, range) => webContents.session.fetch(url, { headers: { Range: range } })
+  const partial = await fetchMedia(mediaUrl, 'bytes=0-8')
+  assert.equal(partial.status, 206)
+  assert.equal(partial.headers.get('content-range'), `bytes 0-8/${sample.length}`)
+  assert.equal(await partial.text(), 'synthetic')
+  assert.equal((await fetchMedia(mediaUrl, 'bytes=999-')).status, 416)
+  assert.equal((await fetchMedia(mediaUrl.replace(id, randomUUID()), 'bytes=0-8')).status, 404)
+  assert.equal((await fetchMedia(mediaUrl.replace('library', 'outside'), 'bytes=0-8')).status, 404)
+
+  const createProbe = (preload, browserSession) => new BrowserWindow({
+    show: false,
+    webPreferences: { preload, session: browserSession, sandbox: true, contextIsolation: true, nodeIntegration: false },
+  })
+  const probeSession = session.fromPartition('ipc-test-vk')
+  probeSession.protocol.handle('https', () => new globalThis.Response('<p>Integration test</p>', {
+    headers: { 'content-type': 'text/html' },
+  }))
+  const otherRenderer = createProbe(appPreload)
+  const isolatedVk = createProbe(vkPreload, probeSession)
+  try {
+    await Promise.all([otherRenderer.loadURL('about:blank'), isolatedVk.loadURL('https://vk.com/audio')])
+    await assert.rejects(
+      otherRenderer.webContents.executeJavaScript('window.vkMusic.commandLocalTrack("current")'),
+      /Invalid application command sender/,
+    )
+    assert.equal(await isolatedVk.webContents.executeJavaScript(
+      'typeof window.vkMusic === "undefined" && typeof window.require === "undefined" && typeof window.process === "undefined"',
+    ), true)
+  } finally {
+    otherRenderer.destroy()
+    isolatedVk.destroy()
+  }
+}
