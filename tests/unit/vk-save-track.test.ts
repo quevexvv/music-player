@@ -26,13 +26,15 @@ it('matches the active track, restores its header, and rejects incomplete media'
         box('hdlr', Buffer.alloc(8), Buffer.from('soun')),
         box('mdhd', Buffer.alloc(12), integer(1000)),
         box('minf', box('stbl', box('stsd', integer(0), integer(1), box('mp4a')))))),
-      box('mvex', box('trex', integer(0), integer(1), integer(1), integer(1000)))),
+      box('mvex', box('trex', integer(0), integer(1), integer(1), integer(1000), integer(64)))),
   ])
-  const fragment = (start: number, audio: Buffer) => Buffer.concat([
-    box('moof', box('traf', box('tfhd', integer(0), integer(1)), box('tfdt', integer(0), integer(start)),
-      box('trun', integer(0), integer(1)))),
-    box('mdat', audio),
-  ])
+  const fragment = (start: number, audio: Buffer, size = audio.length) => {
+    const run = box('trun', integer(0x201), integer(1), integer(0), integer(size))
+    const moof = box('moof', box('traf', box('tfhd', integer(0), integer(1)),
+      box('tfdt', integer(0), integer(start)), run))
+    moof.writeUInt32BE(moof.length + 8, moof.length - 8)
+    return Buffer.concat([moof, box('mdat', audio)])
+  }
   const bytes = Buffer.concat([fragment(0, first), fragment(1000, second)])
   const cdn = 'https://media.okcdn.ru'
   const manifest = (representation: string) => `<MPD type="static" mediaPresentationDuration="PT2S">
@@ -42,6 +44,7 @@ it('matches the active track, restores its header, and rejects incomplete media'
       headers: { 'content-type': mime, 'content-length': String(length) },
     })
   let truncated = false
+  let badSampleSize = false
   const request: MediaRequest = async (url, options) => {
     expect(options).toMatchObject({ credentials: 'omit', redirect: 'error' })
     const path = new URL(url).pathname
@@ -52,6 +55,7 @@ it('matches the active track, restores its header, and rejects incomplete media'
     }
     if (path === '/next.mp4') return response(fragment(0, second), 'audio/mp4')
     if (truncated) return response(bytes.subarray(0, -8), 'audio/mp4', bytes.length)
+    if (badSampleSize) return response(Buffer.concat([fragment(0, first, 4096), fragment(1000, second)]), 'audio/mp4')
     return response(bytes, 'audio/mp4')
   }
   const snapshot = readSnapshot({ headers: [[...init]], samples: [{ bytes: [...first], header: 0 }, { bytes: [...second], header: 0 }] })!
@@ -59,6 +63,9 @@ it('matches the active track, restores its header, and rejects incomplete media'
   const manifests = [`${cdn}/next.mpd`, `${cdn}/current.mpd`]
   expect(await resolveTrack(request, manifests, snapshot, signal)).toEqual(Buffer.concat([init, bytes]))
   truncated = true
+  expect(await resolveTrack(request, manifests, snapshot, signal)).toBeNull()
+  truncated = false
+  badSampleSize = true
   expect(await resolveTrack(request, manifests, snapshot, signal)).toBeNull()
   expect(mediaUrl('https://media.okcdn.ru.evil.test/audio')).toBeNull()
   expect(mediaUrl('https://name@media.okcdn.ru/audio')).toBeNull()
