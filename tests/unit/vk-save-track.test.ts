@@ -58,10 +58,13 @@ it('matches the active track, restores its header, and rejects incomplete media'
     if (badSampleSize) return response(Buffer.concat([fragment(0, first, 4096), fragment(1000, second)]), 'audio/mp4')
     return response(bytes, 'audio/mp4')
   }
-  const snapshot = readSnapshot({ headers: [[...init]], samples: [{ bytes: [...first], header: 0 }, { bytes: [...second], header: 0 }] })!
+  const snapshot = readSnapshot({
+    duration: 2, headers: [[...init]], samples: [{ bytes: [...first], header: 0 }, { bytes: [...second], header: 0 }],
+  })!
   const signal = new AbortController().signal
   const manifests = [`${cdn}/next.mpd`, `${cdn}/current.mpd`]
   expect(await resolveTrack(request, manifests, snapshot, signal)).toEqual(Buffer.concat([init, bytes]))
+  expect(await resolveTrack(request, manifests, { ...snapshot, duration: 3 }, signal)).toBeNull()
   truncated = true
   expect(await resolveTrack(request, manifests, snapshot, signal)).toBeNull()
   truncated = false

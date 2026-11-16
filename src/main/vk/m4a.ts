@@ -80,6 +80,7 @@ export function completeM4a(data: Buffer, expectedSeconds: number, initializatio
     const scale = mediaHeader.readUInt32BE(mediaHeader[0] === 1 ? 20 : 12)
     if (!scale) return null
     const defaults = child(child(header, 'mvex'), 'trex')
+    if (defaults.readUInt32BE(8) !== 1) return null
     const trackId = defaults.readUInt32BE(4)
     const defaultDuration = defaults.readUInt32BE(12)
     const defaultSize = defaults.readUInt32BE(16)

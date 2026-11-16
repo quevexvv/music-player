@@ -13,6 +13,7 @@ interface Sample {
 interface TrackSnapshot {
   samples: Sample[]
   headers: Buffer[]
+  duration: number | null
 }
 
 function byteArray(value: unknown, min: number, max = min): value is number[] {
@@ -22,6 +23,8 @@ function byteArray(value: unknown, min: number, max = min): value is number[] {
 
 export function readSnapshot(value: unknown): TrackSnapshot | null {
   if (!value || typeof value !== 'object' || !('samples' in value) || !('headers' in value) ||
+    !('duration' in value) || (value.duration !== null &&
+      (typeof value.duration !== 'number' || !Number.isFinite(value.duration) || value.duration <= 0)) ||
     !Array.isArray(value.samples) || value.samples.length < 2 || value.samples.length > 8 ||
     !Array.isArray(value.headers) || value.headers.length > 8) return null
   const headers: Buffer[] = []
@@ -37,7 +40,7 @@ export function readSnapshot(value: unknown): TrackSnapshot | null {
     if (new Set(bytes).size < 24 || samples.some(item => item.bytes.equals(bytes))) return null
     samples.push({ bytes, header: sample.header })
   }
-  return { samples, headers }
+  return { samples, headers, duration: value.duration }
 }
 
 export async function resolveTrack(
@@ -55,6 +58,7 @@ export async function resolveTrack(
     if (!bytes) continue
     const manifest = readManifest(bytes.toString('utf8'), address)
     if (!manifest) continue
+    if (snapshot.duration !== null && Math.abs(manifest.duration - snapshot.duration) > 0.5) continue
 
     const covered = new Set<Sample>()
     let file: Buffer | null = null
