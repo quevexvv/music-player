@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import { once } from 'node:events'
 import { realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath, URL } from 'node:url'
@@ -78,4 +79,27 @@ export async function checkIntegration(window) {
     isolatedVk.destroy()
   }
   await checkPlayback(window, sample)
+  const openAppearance = `new Promise(resolve => {
+    document.querySelectorAll('nav button')[3].click()
+    requestAnimationFrame(() => requestAnimationFrame(resolve))
+  })`
+  const readAccent = 'getComputedStyle(document.documentElement).getPropertyValue("--accent").trim()'
+  await read(openAppearance)
+  assert.equal(await read(`(async () => {
+    const input = document.querySelectorAll('input[type="color"]')[1]
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '#e23c87')
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    return ${readAccent}
+  })()`), '#e23c87')
+  const reloaded = once(webContents, 'did-finish-load')
+  window.reload()
+  await reloaded
+  await read(openAppearance)
+  assert.equal(await read(readAccent), '#e23c87')
+  assert.equal(await read(`(async () => {
+    document.querySelector('[aria-labelledby="appearance-heading"] button').click()
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    return ${readAccent}
+  })()`), '#bed9c8')
 }

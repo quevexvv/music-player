@@ -79,7 +79,7 @@ app.once('browser-window-created', (_event, window) => {
         ['Онлайн', 'Онлайн', true],
         ['Офлайн', 'Локальная библиотека', true],
         ['Загрузки', 'Загрузки', true],
-        ['Настройки', 'Сеанс VK', true],
+        ['Настройки', 'Оформление', true],
       ])
       if (integration) await checkIntegration(window)
       loaded = true

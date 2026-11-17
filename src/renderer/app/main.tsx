@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { LocalTrack } from '../../shared/local-track'
 import type { VkMusicCommand } from '../../shared/vk-music'
 import type { AppBridge } from '../../shared/app-bridge'
 import type { VkSaveResult, VkSessionMode, VkViewCommand } from '../../shared/vk-view'
+import { AppearanceSettings } from '../features/appearance/AppearanceSettings'
+import { defaultTheme, readTheme, themeStorageKey, themeTokens } from '../features/appearance/theme'
 import styles from './shell.module.css'
 
 const sections = ['online', 'offline', 'downloads', 'settings'] as const
@@ -53,6 +55,23 @@ const copy = {
 }
 
 function App() {
+  const [theme, setTheme] = useState(() => {
+    try {
+      return readTheme(localStorage.getItem(themeStorageKey))
+    } catch {
+      return defaultTheme
+    }
+  })
+  useLayoutEffect(() => {
+    for (const [key, value] of Object.entries(themeTokens(theme))) {
+      document.documentElement.style.setProperty(key, value)
+    }
+    try {
+      localStorage.setItem(themeStorageKey, JSON.stringify(theme))
+    } catch {
+      // Apply changes for this window when storage is unavailable.
+    }
+  }, [theme])
   const [section, setSection] = useState<Section>('offline')
   const [open, setOpen] = useState(false)
   const [hasSession, setHasSession] = useState(false)
@@ -242,15 +261,6 @@ function App() {
           {!track && !trackUnavailable && !trackPending && <p>{copy.noTrack}</p>}
           <button className={styles.primary} type="button" disabled={trackPending || pending !== null}
             onClick={() => void chooseLocalTrack()}>{copy.chooseLocal}</button>
-          {track && (
-            <div className={styles.track}>
-              <p>{track.name}</p>
-              {track.url && !trackUnavailable && !localBlocked && (
-                <audio ref={audio} controls preload="metadata" src={track.url}
-                  aria-label={copy.localPlayback} onError={() => setTrackUnavailable(true)} />
-              )}
-            </div>
-          )}
           {(trackUnavailable || (track && !track.url)) && <p role="status">{copy.localUnavailable}</p>}
           {localBlocked && track?.url && !trackUnavailable && (
             <button type="button" disabled={pending !== null}
@@ -265,14 +275,28 @@ function App() {
           </section>
         )}
         {section === 'settings' && (
-          <section>
-            <h2>{copy.settings}</h2>
-            <p role="status">{error || copy[sessionMode ?? 'checking']}</p>
-            <button type="button" disabled={pending !== null || (!hasSession && sessionMode !== 'persistent')}
-              onClick={() => void changeView('logout')}>{copy.logout}</button>
-          </section>
+          <div className={styles.settings}>
+            <AppearanceSettings theme={theme} onChange={setTheme} />
+            <section className={styles.session}>
+              <h2>{copy.settings}</h2>
+              <p role="status">{error || copy[sessionMode ?? 'checking']}</p>
+              <button type="button" disabled={pending !== null || (!hasSession && sessionMode !== 'persistent')}
+                onClick={() => void changeView('logout')}>{copy.logout}</button>
+            </section>
+          </div>
         )}
       </main>
+      {track && (
+        <footer className={styles.player} hidden={section === 'online' && visible} aria-label={copy.localPlayback}>
+          <div className={styles.playerContent}>
+            <p>{track.name}</p>
+            {track.url && !trackUnavailable && !localBlocked && (
+              <audio ref={audio} controls preload="metadata" src={track.url}
+                aria-label={copy.localPlayback} onError={() => setTrackUnavailable(true)} />
+            )}
+          </div>
+        </footer>
+      )}
     </>
   )
 }

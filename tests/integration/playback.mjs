@@ -137,7 +137,7 @@ export async function checkPlayback(window, sample) {
   dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [exportedTrack] })
   try {
     await run('document.querySelector("main section:not([hidden]) button").click()')
-    await waitUntil(() => run('document.querySelector("main section:not([hidden])")?.textContent.includes("VK Music.mp3")'))
+    await waitUntil(() => run('document.querySelector("footer")?.textContent.includes("VK Music.mp3")'))
   } finally {
     dialog.showOpenDialog = openDialog
   }
