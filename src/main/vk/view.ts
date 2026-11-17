@@ -1,3 +1,4 @@
+import { once } from 'node:events'
 import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { app, dialog, session, WebContentsView } from 'electron'
@@ -17,6 +18,8 @@ const savedPartition = 'vk-protected'
 export class VkView {
   private view?: WebContentsView
   private closing?: Promise<void>
+  private visible = false
+  private playbackEnabled = false
   private browserSession?: Session
   private mode?: Promise<VkSessionMode>
   private openRequest = 0
@@ -69,29 +72,47 @@ export class VkView {
     view.webContents.on('render-process-gone', () => this.resetMedia())
     view.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
 
+    view.setVisible(this.visible)
+    view.webContents.setAudioMuted(!this.playbackEnabled)
     this.view = view
     this.window.contentView.addChildView(view)
     this.resize()
 
+    const readiness = new AbortController()
     try {
-      await view.webContents.loadURL(vkMusicUrl)
+      const contents = view.webContents
+      // The controls can run once the document is ready, even if assets are still loading.
+      const documentReady = once(contents, 'dom-ready', { signal: readiness.signal })
+      const load = Promise.resolve().then(() => contents.loadURL(vkMusicUrl))
+      await Promise.race([documentReady, load])
     } catch {
       if (this.view === view) {
         this.close()
         throw new Error('Could not open VK Music.')
       }
+    } finally {
+      readiness.abort()
     }
   }
 
-  stopPlayback(): Promise<void> | undefined {
-    this.close()
-    return this.closing
+  setVisible(visible: boolean): void {
+    this.visible = visible
+    this.view?.setVisible(visible)
   }
 
-  close(): void {
+  setPlaybackEnabled(enabled: boolean): void {
+    const contents = this.view?.webContents
+    if (contents && !contents.isDestroyed()) {
+      contents.setAudioMuted(!enabled)
+      if (contents.isAudioMuted() === enabled) throw new Error('VK audio output did not change.')
+    }
+    this.playbackEnabled = enabled
+  }
+
+  close(): Promise<void> | undefined {
     this.openRequest++
     this.resetMedia()
-    if (!this.view) return
+    if (!this.view) return this.closing
 
     const view = this.view
     const contents = view.webContents
@@ -110,6 +131,7 @@ export class VkView {
     } finally {
       if (!contents.isDestroyed()) contents.close({ waitForBeforeUnload: false })
     }
+    return this.closing
   }
 
   logout(): Promise<VkSessionNotice | void> {

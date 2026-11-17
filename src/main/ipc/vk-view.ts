@@ -14,7 +14,10 @@ export function registerVkView(window: BrowserWindow, rendererUrl: string, view:
       stop: (signal, deadline) => stopLocalPlayback(window.webContents, signal, deadline),
       enable: () => window.webContents.setAudioMuted(false),
     },
-    online: { stop: () => view.stopPlayback() },
+    online: {
+      stop: () => view.setPlaybackEnabled(false),
+      enable: () => view.setPlaybackEnabled(true),
+    },
   })
   let clearingSession = false
   let logoutRequired = false
@@ -27,14 +30,18 @@ export function registerVkView(window: BrowserWindow, rendererUrl: string, view:
     }
     const command = args[0] as VkViewCommand
     if (command === 'status') return view.status()
-    if (clearingSession || (logoutRequired && command === 'open')) {
+    if (command === 'show' || command === 'hide') return view.setVisible(command === 'show')
+    if (clearingSession || (logoutRequired && (command === 'open' || command === 'use-vk-audio'))) {
       throw new Error('VK view is unavailable.')
     }
 
     if (command === 'logout') clearingSession = true
     try {
       if (command === 'open') return await playback.run('online', () => view.open())
-      const result = await playback.run('local', () => command === 'logout' ? view.logout() : undefined)
+      if (command === 'use-vk-audio') return await playback.run('online', () => {})
+      if (command === 'use-local-audio') return await playback.run('local', () => {})
+      if (command === 'close') return await playback.run('local', () => view.close())
+      const result = await playback.run('local', () => view.logout())
       if (command === 'logout') logoutRequired = false
       return result
     } catch {

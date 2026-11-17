@@ -8,6 +8,8 @@ import styles from './shell.module.css'
 
 const sections = ['online', 'offline', 'downloads', 'settings'] as const
 type Section = typeof sections[number]
+type ViewAction = Extract<VkViewCommand, 'open' | 'close' | 'logout'>
+type AudioAction = Extract<VkViewCommand, 'use-local-audio' | 'use-vk-audio'>
 
 declare global {
   interface Window {
@@ -44,7 +46,8 @@ const copy = {
   temporary: 'Текущий вход в VK действует до завершения приложения.',
   openError: 'Не удалось открыть VK Музыку. Проверьте подключение и попробуйте ещё раз.',
   closeError: 'Не удалось переключить звук. Повторите попытку.',
-  retryLocal: 'Включить офлайн-воспроизведение',
+  useLocalAudio: 'Включить офлайн-воспроизведение',
+  useVkAudio: 'Включить звук VK',
   logoutError: 'Не удалось очистить сеанс VK. Повторите выход или перезапустите приложение.',
   savedSessionUnavailable: 'Временный сеанс закрыт. Для выхода из сохранённого сеанса откройте системное хранилище и перезапустите приложение.',
 }
@@ -53,8 +56,9 @@ function App() {
   const [section, setSection] = useState<Section>('offline')
   const [open, setOpen] = useState(false)
   const [hasSession, setHasSession] = useState(false)
-  const [pending, setPending] = useState<VkViewCommand | null>(null)
+  const [pending, setPending] = useState<ViewAction | AudioAction | null>(null)
   const [error, setError] = useState('')
+  const [playbackError, setPlaybackError] = useState(false)
   const [sessionMode, setSessionMode] = useState<VkSessionMode>()
   const [mixPending, setMixPending] = useState(false)
   const [unavailableMixCommand, setUnavailableMixCommand] = useState<VkMusicCommand>()
@@ -88,11 +92,12 @@ function App() {
       .finally(() => setTrackPending(false))
   }, [])
 
-  async function changeView(command: Exclude<VkViewCommand, 'status'>) {
+  async function changeView(command: ViewAction) {
     const currentRequest = ++request.current
     setMixPending(false)
     setUnavailableMixCommand(undefined)
     setSaveResult(undefined)
+    setPlaybackError(false)
     setPending(command)
     if (command === 'open') {
       setHasSession(true)
@@ -120,8 +125,23 @@ function App() {
   }
 
   function navigate(next: Section) {
-    if (section === 'online' && next !== 'online' && visible) void changeView('close')
+    if ((section === 'online') !== (next === 'online')) {
+      void window.vkMusic.commandVkView(next === 'online' ? 'show' : 'hide').catch(() => setError(copy.openError))
+    }
     setSection(next)
+  }
+
+  async function switchAudio(command: AudioAction) {
+    setPending(command)
+    setPlaybackError(false)
+    try {
+      await window.vkMusic.commandVkView(command)
+      setLocalBlocked(command === 'use-vk-audio')
+    } catch {
+      setPlaybackError(true)
+    } finally {
+      setPending(null)
+    }
   }
 
   async function chooseLocalTrack() {
@@ -182,17 +202,17 @@ function App() {
         </div>
         {section === 'online' && visible && (
           <div className={styles.actions}>
-            <button type="button" disabled={pending === 'close' || pending === 'logout'}
+            <button type="button" disabled={pending !== null && pending !== 'open'}
               onClick={() => void changeView('close')}>
               {copy.close}
             </button>
             <button
               type="button"
-              title={copy.mixAction}
+              title={localBlocked ? copy.mixAction : undefined}
               disabled={pending !== null || mixPending}
-              onClick={() => void changeMix('toggle-mix')}
+              onClick={() => void (localBlocked ? changeMix('toggle-mix') : switchAudio('use-vk-audio'))}
             >
-              {unavailableMixCommand === 'toggle-mix' ? copy.mixUnavailable : copy.mix}
+              {!localBlocked ? copy.useVkAudio : unavailableMixCommand === 'toggle-mix' ? copy.mixUnavailable : copy.mix}
             </button>
             <button
               type="button"
@@ -201,10 +221,10 @@ function App() {
             >
               {unavailableMixCommand === 'open-mix-settings' ? copy.mixSettingsUnavailable : copy.mixSettings}
             </button>
-            <button type="button" disabled={!open || pending !== null || saving} onClick={() => void saveTrack()}>
+            <button type="button" disabled={!open || !localBlocked || pending !== null || saving} onClick={() => void saveTrack()}>
               {saving ? copy.saving : copy.save}
             </button>
-            <span className={styles.saveStatus} role="status">{saveStatus}</span>
+            <span className={styles.saveStatus} role="status">{playbackError ? copy.closeError : saveStatus}</span>
           </div>
         )}
       </header>
@@ -232,12 +252,11 @@ function App() {
             </div>
           )}
           {(trackUnavailable || (track && !track.url)) && <p role="status">{copy.localUnavailable}</p>}
-          {localBlocked && pending === null && (
-            <>
-              <p role="status">{copy.closeError}</p>
-              <button type="button" onClick={() => void changeView('close')}>{copy.retryLocal}</button>
-            </>
+          {localBlocked && track?.url && !trackUnavailable && (
+            <button type="button" disabled={pending !== null}
+              onClick={() => void switchAudio('use-local-audio')}>{copy.useLocalAudio}</button>
           )}
+          {playbackError && <p role="status">{copy.closeError}</p>}
         </section>
         {section === 'downloads' && (
           <section>

@@ -36,10 +36,15 @@ async function waitUntil(predicate) {
 export async function checkPlayback(window, sample) {
   const browserSession = session.fromPartition('vk', { cache: false })
   const tone = sample.toString('base64')
-  browserSession.protocol.handle('https', () => new globalThis.Response(
-    `<audio loop src="data:audio/wav;base64,${tone}"></audio>`,
-    { headers: { 'content-type': 'text/html' } },
-  ))
+  let finishImage
+  const slowImage = new Promise(resolve => { finishImage = resolve })
+  browserSession.protocol.handle('https', ({ url }) => {
+    if (url.endsWith('/slow.png')) return slowImage
+    return new globalThis.Response(
+      `<audio loop src="data:audio/wav;base64,${tone}"></audio><img src="/slow.png">`,
+      { headers: { 'content-type': 'text/html' } },
+    )
+  })
   const local = window.webContents
   const run = (script) => local.executeJavaScript(script, true)
   const audio = 'document.querySelector("audio")'
@@ -65,18 +70,57 @@ export async function checkPlayback(window, sample) {
   await run('document.querySelector("nav button").click()')
   await waitUntil(() => run('document.querySelector("main section:not([hidden]) button")?.disabled === false'))
   await run('document.querySelector("main section:not([hidden]) button").click()')
-  await waitUntil(() => run('Array.from(document.querySelectorAll("header button")).some(button => button.textContent === "Сохранить трек" && !button.disabled)'))
+  try {
+    await waitUntil(() => run(`
+      ["VK Микс", "Настройки микса", "Сохранить трек"].every(label =>
+        Array.from(document.querySelectorAll("header button")).some(button => button.textContent === label && !button.disabled))
+    `))
+    const loading = webContents.getAllWebContents().find(contents => contents !== local)
+    assert.ok(loading?.isLoading())
+  } finally {
+    finishImage(new globalThis.Response(null, { status: 404 }))
+  }
   assert.equal(await run('window.testAudio.paused && !window.testAudio.getAttribute("src")'), true)
   assert.equal(local.isAudioMuted(), true)
 
   const online = webContents.getAllWebContents().find((contents) => contents !== local)
   assert.ok(online)
-  await online.executeJavaScript(`${audio}.play()`, true)
+  const onlineView = window.contentView.children.find(view => view.webContents === online)
+  assert.ok(onlineView?.getVisible())
+  await online.executeJavaScript(`window.testMarker = "original VK page"; ${audio}.play()`, true)
   await waitUntil(() => online.isCurrentlyAudible())
-  await run('document.querySelectorAll("nav button")[1].click()')
-  await waitUntil(() => online.isDestroyed())
+
+  const navigate = (index) => run(`document.querySelectorAll("nav button")[${index}].click()`)
+  for (const section of [1, 2, 3]) {
+    await navigate(section)
+    await waitUntil(() => !onlineView.getVisible())
+    assert.equal(online.isDestroyed(), false)
+    assert.equal(online.isAudioMuted(), false)
+    assert.equal(await online.executeJavaScript(`!${audio}.paused`), true)
+    await navigate(0)
+    await waitUntil(() => onlineView.getVisible())
+    assert.equal(await online.executeJavaScript('window.testMarker'), 'original VK page')
+  }
+
+  await navigate(1)
+  await waitUntil(() => !onlineView.getVisible())
+  await run('Array.from(document.querySelectorAll("main section:not([hidden]) button")).find(button => button.textContent === "Включить офлайн-воспроизведение").click()')
   await waitUntil(sourceReady)
+  assert.equal(online.isDestroyed(), false)
+  assert.equal(online.isAudioMuted(), true)
   assert.equal(local.isAudioMuted(), false)
   await run(`${audio}.play()`)
   await waitUntil(() => local.isCurrentlyAudible())
+
+  await navigate(0)
+  await waitUntil(() => onlineView.getVisible())
+  assert.equal(online.isAudioMuted(), true)
+  assert.equal(await online.executeJavaScript('window.testMarker'), 'original VK page')
+  await run('Array.from(document.querySelectorAll("header button")).find(button => button.textContent === "Включить звук VK").click()')
+  await waitUntil(() => !online.isAudioMuted())
+  assert.equal(local.isAudioMuted(), true)
+
+  await run('Array.from(document.querySelectorAll("header button")).find(button => button.textContent === "Закрыть VK Музыку").click()')
+  await waitUntil(() => online.isDestroyed())
+  assert.equal(local.isAudioMuted(), false)
 }
