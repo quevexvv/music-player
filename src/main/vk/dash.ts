@@ -1,3 +1,5 @@
+import { directAudioUrl } from './direct-audio'
+
 export type MediaRequest = (url: string, options: RequestInit) => Promise<Response>
 
 const manifestLimit = 256 * 1024
@@ -29,22 +31,28 @@ export function readManifest(body: string, url: string): { duration: number; rep
 export async function fetchMedia(
   request: MediaRequest,
   url: URL,
-  mime: 'application/dash+xml' | 'audio/mp4',
+  mime: 'application/dash+xml' | 'audio/mp4' | 'audio/mpeg',
   signal: AbortSignal,
+  observedLength?: number,
 ): Promise<Buffer | null> {
-  if (!mediaUrl(url.href)) return null
+  const direct = mime === 'audio/mpeg'
+  if (!(direct ? directAudioUrl(url.href) : mediaUrl(url.href))) return null
   const limit = mime === 'application/dash+xml' ? manifestLimit : representationLimit
   const response = await request(url.href, {
     credentials: 'omit',
     redirect: 'error',
+    ...(direct ? { headers: { Range: 'bytes=0-' } } : {}),
     signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]),
   })
   const length = Number(response.headers.get('content-length'))
   const encoding = response.headers.get('content-encoding')?.toLowerCase()
   const encoded = Boolean(encoding && encoding !== 'identity')
   const contentType = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase()
-  if (response.status !== 200 || contentType !== mime || response.headers.has('content-range') ||
-    !response.body || (mime === 'audio/mp4' && (encoded || length <= 0)) ||
+  const range = response.headers.get('content-range')
+  const whole = response.status === 200 && !range ||
+    direct && response.status === 206 && range === `bytes 0-${length - 1}/${length}`
+  if (!whole || contentType !== mime || (observedLength !== undefined && observedLength !== length) ||
+    !response.body || (mime !== 'application/dash+xml' && (encoded || length <= 0)) ||
     !Number.isSafeInteger(length) || length > limit) {
     await response.body?.cancel()
     return null

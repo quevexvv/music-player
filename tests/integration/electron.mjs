@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { fileURLToPath, URL } from 'node:url'
 import { BrowserWindow, session } from 'electron'
 import { checkPlayback, createTestTone } from './playback.mjs'
+import { checkVkSource } from './vk-source.mjs'
 
 const id = randomUUID()
 const mediaUrl = `vk-local-audio://library/track/${id}`
@@ -41,9 +42,9 @@ export async function checkIntegration(window) {
     webPreferences: { preload, session: browserSession, sandbox: true, contextIsolation: true, nodeIntegration: false },
   })
   const probeSession = session.fromPartition('ipc-test-vk')
-  probeSession.protocol.handle('https', () => new globalThis.Response('<p>Integration test</p>', {
-    headers: { 'content-type': 'text/html' },
-  }))
+  probeSession.protocol.handle('https', ({ url }) => url.endsWith('/tone.wav')
+    ? new globalThis.Response(sample, { headers: { 'content-type': 'audio/wav' } })
+    : new globalThis.Response('<p>Integration test</p>', { headers: { 'content-type': 'text/html' } }))
   const otherRenderer = createProbe(appPreload)
   const isolatedVk = createProbe(vkPreload, probeSession)
   try {
@@ -55,6 +56,23 @@ export async function checkIntegration(window) {
     assert.equal(await isolatedVk.webContents.executeJavaScript(
       'typeof window.vkMusic === "undefined" && typeof window.require === "undefined" && typeof window.process === "undefined"',
     ), true)
+    await checkVkSource(isolatedVk.webContents)
+    const directSource = await isolatedVk.webContents.executeJavaScript(`
+      (async () => {
+        const audio = new Audio('https://synthetic.okcdn.ru/tone.wav')
+        try {
+          await audio.play()
+          return window.__vkMusicReadSource()
+        } finally {
+          audio.pause()
+        }
+      })()
+    `, true)
+    assert.equal(directSource?.directUrl, 'https://synthetic.okcdn.ru/tone.wav')
+    assert.ok(directSource.duration > 0)
+    await isolatedVk.loadURL('https://vk.com/')
+    await isolatedVk.webContents.executeJavaScript('history.pushState(null, "", "/audio"); void 0')
+    await checkVkSource(isolatedVk.webContents)
   } finally {
     otherRenderer.destroy()
     isolatedVk.destroy()

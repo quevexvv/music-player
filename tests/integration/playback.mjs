@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict'
 import { Buffer } from 'node:buffer'
+import { mkdtempSync, readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { URL } from 'node:url'
 import { setTimeout } from 'node:timers/promises'
-import { session, webContents } from 'electron'
+import { dialog, session, webContents } from 'electron'
 
 export function createTestTone() {
   const rate = 8_000
@@ -36,10 +40,20 @@ async function waitUntil(predicate) {
 export async function checkPlayback(window, sample) {
   const browserSession = session.fromPartition('vk', { cache: false })
   const tone = sample.toString('base64')
+  const mp3 = readFileSync(new URL('../fixtures/direct-mp3.mp3', import.meta.url))
+  const mp3Url = 'https://synthetic.vkuseraudio.net/direct.mp3'
   let finishImage
   const slowImage = new Promise(resolve => { finishImage = resolve })
   browserSession.protocol.handle('https', ({ url }) => {
     if (url.endsWith('/slow.png')) return slowImage
+    if (url === mp3Url) return new globalThis.Response(mp3, {
+      status: 206,
+      headers: {
+        'content-type': 'audio/mpeg',
+        'content-length': String(mp3.length),
+        'content-range': `bytes 0-${mp3.length - 1}/${mp3.length}`,
+      },
+    })
     return new globalThis.Response(
       `<audio loop src="data:audio/wav;base64,${tone}"></audio><img src="/slow.png">`,
       { headers: { 'content-type': 'text/html' } },
@@ -90,6 +104,22 @@ export async function checkPlayback(window, sample) {
   await online.executeJavaScript(`window.testMarker = "original VK page"; ${audio}.play()`, true)
   await waitUntil(() => online.isCurrentlyAudible())
 
+  await online.executeJavaScript(`(async () => {
+    const track = ${audio}
+    track.src = '${mp3Url}'
+    await track.play().catch(error => { throw new Error(error.message) })
+  })()`, true)
+  const exportFolder = mkdtempSync(join(tmpdir(), 'vk-music-export-test-'))
+  const exportedTrack = join(exportFolder, 'VK Music.mp3')
+  const openDialog = dialog.showOpenDialog
+  dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [exportFolder] })
+  try {
+    assert.equal(await run('window.vkMusic.saveVkTrack()'), 'saved')
+    assert.deepEqual(readFileSync(exportedTrack), mp3)
+  } finally {
+    dialog.showOpenDialog = openDialog
+  }
+
   const navigate = (index) => run(`document.querySelectorAll("nav button")[${index}].click()`)
   for (const section of [1, 2, 3]) {
     await navigate(section)
@@ -104,6 +134,13 @@ export async function checkPlayback(window, sample) {
 
   await navigate(1)
   await waitUntil(() => !onlineView.getVisible())
+  dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [exportedTrack] })
+  try {
+    await run('document.querySelector("main section:not([hidden]) button").click()')
+    await waitUntil(() => run('document.querySelector("main section:not([hidden])")?.textContent.includes("VK Music.mp3")'))
+  } finally {
+    dialog.showOpenDialog = openDialog
+  }
   await run('Array.from(document.querySelectorAll("main section:not([hidden]) button")).find(button => button.textContent === "Включить офлайн-воспроизведение").click()')
   await waitUntil(sourceReady)
   assert.equal(online.isDestroyed(), false)

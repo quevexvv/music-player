@@ -17,7 +17,7 @@ export function registerLocalTrack(window: BrowserWindow, rendererUrl: string, t
       const result = await dialog.showOpenDialog(window, {
         title: 'Выбрать локальный трек',
         properties: ['openFile'],
-        filters: [{ name: 'M4A', extensions: ['m4a'] }],
+        filters: [{ name: 'Аудио', extensions: ['m4a', 'mp3'] }],
       })
       if (result.canceled || !result.filePaths[0]) return tracks.current()
       return await tracks.select(result.filePaths[0])

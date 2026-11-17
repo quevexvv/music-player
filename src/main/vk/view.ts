@@ -3,17 +3,28 @@ import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { app, dialog, session, WebContentsView } from 'electron'
 import type { BrowserWindow, Session } from 'electron'
-import { vkReadTrack } from '../../shared/vk-music'
+import { vkCaptureFailures, vkReadTrack } from '../../shared/vk-music'
 import type { VkMusicCommand, VkMusicResult } from '../../shared/vk-music'
 import type { VkSaveResult, VkSessionMode, VkSessionNotice } from '../../shared/vk-view'
 import { mediaUrl } from './dash'
+import { audioCdnDomains, directAudioUrl, readDirectTrack } from './direct-audio'
 import { commandVkMusic, requestVkPage } from './music'
 import { isAllowedVkNavigation, isVkMusicPage, vkMusicUrl } from './navigation'
-import { publishTrack, readSnapshot, resolveTrack } from './save-track'
+import { publishTrack, readSnapshot, resolveDirectTrack, resolveTrack } from './save-track'
 import { getVkSessionMode } from './session-protection'
 
 const vkToolbarHeight = 112
 const savedPartition = 'vk-protected'
+const diagnosticMedia = new Map([
+  ['application/dash+xml', 'dash'],
+  ['application/vnd.apple.mpegurl', 'hls'],
+  ['application/x-mpegurl', 'hls'],
+  ['audio/mpeg', 'mp3'],
+  ['audio/mp4', 'mp4'],
+  ['audio/aac', 'aac'],
+  ['audio/webm', 'webm'],
+  ['audio/ogg', 'ogg'],
+])
 
 export class VkView {
   private view?: WebContentsView
@@ -25,6 +36,10 @@ export class VkView {
   private openRequest = 0
   private clearingSession?: Promise<VkSessionNotice | void>
   private readonly manifests = new Set<string>()
+  private readonly directAudio = new Map<string, { url: URL, length?: number }>()
+  private readonly directRedirects = new Map<number, string>()
+  private readonly mediaDiagnostics = new Set<string>()
+  private readonly diagnoseMedia = !app.isPackaged && Boolean(process.env.ELECTRON_RENDERER_URL)
   private page = new AbortController()
 
   constructor(private readonly window: BrowserWindow) {
@@ -156,9 +171,24 @@ export class VkView {
     const browserSession = this.browserSession
     if (!contents || !browserSession) return 'unavailable'
     const signal = this.page.signal
-    const snapshot = readSnapshot(await requestVkPage(contents, vkReadTrack))
+    const capture = await requestVkPage(contents, vkReadTrack)
+    const direct = readDirectTrack(capture)
+    const observed = direct && this.directAudio.get(direct.url.href)
+    const snapshot = readSnapshot(capture)
     const manifests = [...this.manifests].reverse()
-    if (!snapshot || !manifests.length || signal.aborted) return 'unavailable'
+    const source = direct && observed ? { format: 'mp3', direct, observed } as const
+      : snapshot && manifests.length ? { format: 'm4a', snapshot } as const : null
+    if (!source || signal.aborted) {
+      if (this.diagnoseMedia) {
+        const reason = vkCaptureFailures.find(code => code === capture)
+        const status = direct ? 'direct-unobserved' : snapshot ? 'ready'
+          : capture && typeof capture === 'object' && 'directUrl' in capture ? 'direct-unsupported'
+          : reason ?? (capture === undefined ? 'no-reply' : 'invalid-snapshot')
+        const media = [...this.mediaDiagnostics].sort().join(',') || 'none'
+        console.info(`[VK save] source=${status} manifests=${manifests.length} media=${media} aborted=${signal.aborted}`)
+      }
+      return 'unavailable'
+    }
 
     const { canceled, filePaths } = await dialog.showOpenDialog(this.window, {
       title: 'Выбрать папку для трека',
@@ -167,14 +197,37 @@ export class VkView {
     if (canceled || !filePaths[0]) return 'canceled'
     signal.throwIfAborted()
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(45_000)])
-    const audio = await resolveTrack(browserSession.fetch.bind(browserSession), manifests, snapshot, deadline)
-    if (!audio) return 'unavailable'
-    await publishTrack(filePaths[0], audio, deadline)
+    const stats = this.diagnoseMedia ? { manifestsRead: 0, audioReplies: 0, matched: 0 } : undefined
+    const request = browserSession.fetch.bind(browserSession)
+    const audio = await (source.format === 'mp3'
+      ? resolveDirectTrack(request, source.direct, source.observed.url, deadline, source.observed.length)
+      : resolveTrack(request, manifests, source.snapshot, deadline, stats))
+      .catch((error: unknown) => {
+        if (stats) console.info(`[VK save] stage=resolve aborted=${deadline.aborted}`)
+        throw error
+      })
+    if (!audio) {
+      if (stats && source.format === 'mp3') {
+        console.info('[VK save] stage=resolve format=mp3')
+      } else if (stats) {
+        console.info(`[VK save] stage=resolve manifestsRead=${stats.manifestsRead} audioReplies=${stats.audioReplies} matched=${stats.matched}`)
+      }
+      return 'unavailable'
+    }
+    try {
+      await publishTrack(filePaths[0], audio, deadline, source.format)
+    } catch (error) {
+      if (this.diagnoseMedia) console.info('[VK save] stage=write')
+      throw error
+    }
     return 'saved'
   }
 
   private resetMedia(): void {
     this.manifests.clear()
+    this.directAudio.clear()
+    this.directRedirects.clear()
+    this.mediaDiagnostics.clear()
     this.page.abort()
     this.page = new AbortController()
   }
@@ -210,13 +263,52 @@ export class VkView {
       const isDocument = request.resourceType === 'mainFrame' || request.resourceType === 'subFrame'
       callback({ cancel: isDocument && !isAllowedVkNavigation(request.url) })
     })
-    browserSession.webRequest.onResponseStarted({ urls: ['https://*.okcdn.ru/*'] }, (response) => {
+    const mediaFilter = {
+      urls: this.diagnoseMedia ? ['https://*/*'] : audioCdnDomains.map(domain => `https://*.${domain}/*`),
+    }
+    browserSession.webRequest.onBeforeRedirect(mediaFilter, (response) => {
       const contents = this.view?.webContents
-      if (!contents || response.webContentsId !== contents.id || !isVkMusicPage(contents.getURL()) ||
-        response.method !== 'GET' || response.statusCode !== 200 || !mediaUrl(response.url)) return
+      const original = directAudioUrl(response.url)
+      if (!contents || response.webContentsId !== contents.id || response.resourceType !== 'media' ||
+        response.method !== 'GET' || !isVkMusicPage(contents.getURL()) || !original ||
+        !directAudioUrl(response.redirectURL) || this.directRedirects.has(response.id)) return
+      this.directRedirects.set(response.id, original.href)
+      if (this.directRedirects.size > 32) this.directRedirects.delete(this.directRedirects.keys().next().value!)
+    })
+    browserSession.webRequest.onResponseStarted(mediaFilter, (response) => {
+      const original = this.directRedirects.get(response.id)
+      this.directRedirects.delete(response.id)
+      const contents = this.view?.webContents
+      if (!contents || !isVkMusicPage(contents.getURL()) || response.method !== 'GET' ||
+        (response.webContentsId !== undefined && response.webContentsId !== contents.id) ||
+        (response.statusCode !== 200 && response.statusCode !== 206)) return
       const mime = Object.entries(response.responseHeaders ?? {})
         .find(([name]) => name.toLowerCase() === 'content-type')?.[1][0]?.split(';')[0].trim().toLowerCase()
-      if (mime !== 'application/dash+xml') return
+      const isMediaCdn = Boolean(mediaUrl(response.url))
+      if (mime === 'audio/mpeg' && response.resourceType === 'media' && response.webContentsId === contents.id) {
+        const directUrl = directAudioUrl(response.url)
+        if (directUrl) {
+          const header = (key: string) => Object.entries(response.responseHeaders ?? {})
+            .find(([name]) => name.toLowerCase() === key)?.[1][0]
+          const total = response.statusCode === 206 ? /\/([1-9]\d*)$/.exec(header('content-range') ?? '')?.[1]
+            : header('content-length')
+          const length = Number(total)
+          const key = original ?? directUrl.href
+          this.directAudio.delete(key)
+          this.directAudio.set(key, { url: directUrl, length: Number.isSafeInteger(length) && length > 0 ? length : undefined })
+          if (this.directAudio.size > 16) this.directAudio.delete(this.directAudio.keys().next().value!)
+        }
+      }
+      if (this.diagnoseMedia) {
+        const kind = diagnosticMedia.get(mime ?? '') ?? (response.resourceType === 'media' ? 'other-media' : undefined)
+        if (kind) {
+          const origin = isMediaCdn ? 'okcdn' : 'other'
+          const owner = response.webContentsId === undefined ? '-unattributed' : ''
+          this.mediaDiagnostics.add(`${kind}-${origin}${owner}`)
+        }
+      }
+      if (response.webContentsId !== contents.id || response.statusCode !== 200 ||
+        !isMediaCdn || mime !== 'application/dash+xml') return
       this.manifests.delete(response.url)
       this.manifests.add(response.url)
       if (this.manifests.size > 4) this.manifests.delete(this.manifests.values().next().value!)

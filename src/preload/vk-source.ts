@@ -16,6 +16,7 @@ function observeSource() {
     scale?: number
     buffer?: SourceBuffer
     ambiguous?: boolean
+    rejectedAppend?: 'append-layout' | 'append-range' | 'append-timing'
   }
 
   const sources = new Map<string, Source>()
@@ -43,20 +44,25 @@ function observeSource() {
     const bytes = ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
       : new Uint8Array(data)
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-    const samples: number[][] = []
+    const fragments: { decodeTime: number, samples: number[][] }[] = []
     let header: number[] | undefined
     let headerStart: number | undefined
     let scale: number | undefined
     let decodeTime: number | undefined
-    let media = false
     for (let offset = 0; offset < bytes.length;) {
       const size = view.getUint32(offset)
       const type = view.getUint32(offset + 4)
       const end = offset + size
       if (size < 8 || end > bytes.length) throw new Error('Unsupported MP4 box.')
-      if (type === 0x66747970) headerStart = offset
+      if (type === 0x66747970) {
+        if (headerStart !== undefined || decodeTime !== undefined || fragments.length) {
+          throw new Error('Unsupported MP4 header order.')
+        }
+        headerStart = offset
+      }
       if (type === 0x6d6f6f76) {
-        if (headerStart === undefined || end - headerStart > 32_768) throw new Error('Unsupported MP4 header.')
+        if (headerStart === undefined || header || fragments.length || decodeTime !== undefined ||
+          end - headerStart > 32_768) throw new Error('Unsupported MP4 header.')
         header = Array.from(bytes.subarray(headerStart, end))
         const track = box(view, 0x7472616b, offset + 8, end) // trak
         const media = box(view, 0x6d646961, ...track) // mdia
@@ -64,24 +70,28 @@ function observeSource() {
         scale = view.getUint32(mdhd + (view.getUint8(mdhd) === 1 ? 20 : 12))
       }
       if (type === 0x6d6f6f66) {
-        if (decodeTime !== undefined) throw new Error('Unsupported MP4 append.')
+        if (decodeTime !== undefined || fragments.length >= 64) throw new Error('Unsupported MP4 append.')
         const track = box(view, 0x74726166, offset + 8, end) // traf
         const [tfdt] = box(view, 0x74666474, ...track)
         decodeTime = view.getUint8(tfdt) === 1 ? Number(view.getBigUint64(tfdt + 4)) : view.getUint32(tfdt + 4)
       }
       if (type === 0x6d646174) {
-        media = true
+        if (decodeTime === undefined) throw new Error('Missing MP4 decode time.')
+        const samples: number[][] = []
         for (const fraction of [1 / 3, 2 / 3]) {
           const start = offset + Math.floor(size * fraction)
-          if (start + 64 > end || samples.length >= 8) throw new Error('Unsupported MP4 append.')
+          if (start < offset + 8 || start + 64 > end) continue
           const sample = Array.from(bytes.subarray(start, start + 64))
           if (new Set(sample).size >= 24 && !samples.some(prior =>
             prior.every((value, index) => value === sample[index]))) samples.push(sample)
         }
+        fragments.push({ decodeTime, samples })
+        decodeTime = undefined
       }
       offset = end
     }
-    return { header, scale, decodeTime, media, samples }
+    if (decodeTime !== undefined) throw new Error('Missing MP4 fragment data.')
+    return { header, scale, fragments }
   }
 
   function ranges(buffer: SourceBuffer): [number, number][] {
@@ -151,7 +161,7 @@ function observeSource() {
     const listeners = new AbortController()
     try {
       const before = ranges(this)
-      const { header, scale, decodeTime, media, samples } = inspectAppend(data)
+      const { header, scale, fragments } = inspectAppend(data)
       const timestampOffset = this.timestampOffset
       const segments = this.mode === 'segments'
       this.addEventListener('updateend', () => listeners.abort(), { once: true, signal: listeners.signal })
@@ -159,26 +169,50 @@ function observeSource() {
         if (!event.isTrusted) return
         try {
           if (header) {
-            source.header = header
+            if (source.header?.length !== header.length ||
+              !header.every((value, index) => value === source.header?.[index])) source.header = header
             source.scale = scale
           }
-          if (!media) return
+          if (!fragments.length) return
           const interval = extendedRange(before, ranges(this))
-          const start = decodeTime === undefined || !source.scale ? NaN : decodeTime / source.scale + timestampOffset
-          if (!segments || !interval || !Number.isFinite(start) || Math.abs(start - interval[0]) > 0.05) {
+          const timescale = source.scale
+          if (!interval || !timescale) {
+            source.rejectedAppend = interval ? 'append-layout' : 'append-range'
             source.evidence = []
             return
           }
-          if (start < interval[0]) source.evidence = source.evidence.filter(item => item.end <= start)
-          if (samples.length >= 2) {
-            source.evidence.push({ start: interval[0], end: interval[1], samples, header: source.header })
-            if (source.evidence.length > 64) source.evidence.shift()
+          // The browser may adjust timestampOffset while appending in sequence mode.
+          const offset = segments ? timestampOffset : this.timestampOffset
+          const starts = fragments.map(({ decodeTime }) => decodeTime / timescale + offset)
+          const firstStart = starts[0]
+          if (Math.abs(firstStart - interval[0]) > 0.05 ||
+            starts.some((start, index) => !Number.isFinite(start) ||
+              (index > 0 && (start <= Math.max(interval[0], starts[index - 1]) || start >= interval[1])))) {
+            source.rejectedAppend = 'append-timing'
+            source.evidence = []
+            return
           }
+          if (firstStart < interval[0] - 0.000001) {
+            source.evidence = source.evidence.filter(item => item.end <= firstStart)
+          }
+          source.rejectedAppend = undefined
+          fragments.forEach(({ samples }, index) => {
+            if (samples.length < 2) return
+            source.evidence.push({
+              start: index === 0 ? interval[0] : starts[index],
+              end: starts[index + 1] ?? interval[1],
+              samples,
+              header: source.header,
+            })
+          })
+          if (source.evidence.length > 64) source.evidence = source.evidence.slice(-64)
         } catch {
+          source.rejectedAppend = 'append-layout'
           source.evidence = []
         }
       }, { signal: listeners.signal })
     } catch {
+      source.rejectedAppend = 'append-layout'
       source.evidence = []
       source.header = undefined
       source.scale = undefined
@@ -188,17 +222,32 @@ function observeSource() {
   Object.defineProperty(window, '__vkMusicReadSource', {
     value: () => {
       const active = [...players].filter(player => !player.paused && !player.ended)
-      if (active.length !== 1 || active[0].seeking) return null
-      const source = sources.get(active[0].currentSrc)
-      if (!source?.buffer || source.ambiguous || source.buffer.updating) return null
+      if (!active.length) return 'no-player'
+      if (active.length > 1) return 'multiple-players'
+      if (active[0].seeking) return 'seeking'
+      const player = active[0]
+      const source = sources.get(player.currentSrc)
+      if (!source?.buffer) {
+        if (source) return 'mse-without-mp4'
+        if (player.srcObject) return 'src-object'
+        const url = URL.parse(player.currentSrc)
+        if (player instanceof HTMLAudioElement && url?.protocol === 'https:') return {
+          directUrl: url.href,
+          duration: Number.isFinite(player.duration) ? player.duration : null,
+        }
+        if (url?.protocol === 'blob:') return 'untracked-blob'
+        return 'no-source-buffer'
+      }
+      if (source.ambiguous) return 'ambiguous-buffer'
+      if (source.buffer.updating) return 'buffer-updating'
       const time = active[0].currentTime
-      if (!ranges(source.buffer).some(([start, end]) => start <= time && time < end)) return null
+      if (!ranges(source.buffer).some(([start, end]) => start <= time && time < end)) return 'outside-buffer'
       const selection = source.evidence.filter(({ start, end }) => start <= time && time < end)
-      if (selection.length !== 1) return null
+      if (selection.length !== 1) return source.rejectedAppend ?? 'no-fragment-evidence'
       const current = selection[0]
       const adjacent = source.evidence.find(item => item.header === current.header && item.start === current.end) ??
         source.evidence.find(item => item.header === current.header && item.end === current.start)
-      if (!adjacent) return null
+      if (!adjacent) return 'no-adjacent-fragment'
       const { header } = current
       const samples = [current.samples[0], current.samples[1], adjacent.samples[0], adjacent.samples[1]]
       return {
@@ -222,8 +271,8 @@ export function readVkSource(): unknown {
   try {
     return contextBridge.executeInMainWorld({
       func: () => (window as Window & { __vkMusicReadSource?: () => unknown }).__vkMusicReadSource?.(),
-    })
+    }) ?? 'observer-missing'
   } catch {
-    return null
+    return 'observer-error'
   }
 }

@@ -1,10 +1,11 @@
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { readDirectTrack } from '../../src/main/vk/direct-audio'
 import { expect, it } from 'vitest'
 import { mediaUrl } from '../../src/main/vk/dash'
 import type { MediaRequest } from '../../src/main/vk/dash'
-import { publishTrack, readSnapshot, resolveTrack } from '../../src/main/vk/save-track'
+import { publishTrack, readSnapshot, resolveDirectTrack, resolveTrack } from '../../src/main/vk/save-track'
 
 function integer(value: number): Buffer {
   const bytes = Buffer.alloc(4)
@@ -48,6 +49,7 @@ it('matches the active track, restores its header, and rejects incomplete media'
   const request: MediaRequest = async (url, options) => {
     expect(options).toMatchObject({ credentials: 'omit', redirect: 'error' })
     const path = new URL(url).pathname
+    if (path === '/stale.mpd') throw new TypeError('Could not load synthetic manifest')
     if (path.endsWith('.mpd')) {
       return new Response(manifest(path.replace('.mpd', '.mp4')), {
         headers: { 'content-type': 'application/dash+xml', 'content-length': '32', 'content-encoding': 'gzip' },
@@ -62,7 +64,7 @@ it('matches the active track, restores its header, and rejects incomplete media'
     duration: 2, headers: [[...init]], samples: [{ bytes: [...first], header: 0 }, { bytes: [...second], header: 0 }],
   })!
   const signal = new AbortController().signal
-  const manifests = [`${cdn}/next.mpd`, `${cdn}/current.mpd`]
+  const manifests = [`${cdn}/stale.mpd`, `${cdn}/next.mpd`, `${cdn}/current.mpd`]
   expect(await resolveTrack(request, manifests, snapshot, signal)).toEqual(Buffer.concat([init, bytes]))
   expect(await resolveTrack(request, manifests, { ...snapshot, duration: 3 }, signal)).toBeNull()
   truncated = true
@@ -86,4 +88,27 @@ it('publishes without replacing files and leaves no partial output on cancellati
   } finally {
     await rm(folder, { recursive: true, force: true })
   }
+})
+
+it('accepts a complete direct MP3 and rejects partial, mismatched and untrusted responses', async () => {
+  const mp3 = await readFile(new URL('../fixtures/direct-mp3.mp3', import.meta.url))
+  const track = readDirectTrack({ directUrl: 'https://media.vkuseraudio.net/track', duration: 1.5 })!
+  const signal = new AbortController().signal
+  const response = (start = 0, body = mp3) => new Response(new Uint8Array(body), {
+    status: 206,
+    headers: {
+      'content-type': 'audio/mpeg', 'content-length': String(body.length),
+      'content-range': `bytes ${start}-${start + body.length - 1}/${mp3.length}`,
+    },
+  })
+  const request: MediaRequest = async (url, options) => {
+    expect(url).toBe(track.url.href)
+    expect(options).toMatchObject({ credentials: 'omit', redirect: 'error', headers: { Range: 'bytes=0-' } })
+    return response()
+  }
+  expect(await resolveDirectTrack(request, track, track.url, signal, mp3.length)).toEqual(mp3)
+  expect(await resolveDirectTrack(request, track, track.url, signal, mp3.length + 1)).toBeNull()
+  expect(await resolveDirectTrack(async () => response(1, mp3.subarray(1)), track, track.url, signal)).toBeNull()
+  expect(await resolveDirectTrack(request, { ...track, duration: 5 }, track.url, signal)).toBeNull()
+  expect(await resolveDirectTrack(request, track, new URL('https://vkuseraudio.net.example.org/track'), signal)).toBeNull()
 })

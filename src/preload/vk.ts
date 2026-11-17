@@ -6,7 +6,7 @@ import { observeVkSource, readVkSource } from './vk-source'
 
 const vkOrigins = ['https://vk.ru', 'https://vk.com']
 if (process.isMainFrame && vkOrigins.includes(location.origin)) {
-  if (location.pathname === '/audio') observeVkSource()
+  observeVkSource()
   listenForRequests()
 }
 
