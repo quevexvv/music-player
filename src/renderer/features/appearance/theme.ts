@@ -1,23 +1,16 @@
-export interface Theme {
-  background: string
-  accent: string
-}
+import { defaultTheme, parseTheme } from '../../../shared/appearance'
+import type { Theme } from '../../../shared/appearance'
 
-export const defaultTheme: Theme = { background: '#111317', accent: '#bed9c8' }
+export { defaultTheme }
+export type { Theme }
 export const themeStorageKey = 'appearance.theme'
-const hexColor = /^#[0-9a-f]{6}$/i
 
 export function readTheme(stored: string | null): Theme {
   try {
-    const value = stored === null ? null : JSON.parse(stored)
-    if (typeof value?.background === 'string' && hexColor.test(value.background) &&
-      typeof value?.accent === 'string' && hexColor.test(value.accent)) {
-      return { background: value.background, accent: value.accent }
-    }
+    return parseTheme(stored === null ? null : JSON.parse(stored)) ?? defaultTheme
   } catch {
-    // Use the default for invalid data from an earlier session.
+    return defaultTheme
   }
-  return defaultTheme
 }
 
 function channels(color: string): number[] {

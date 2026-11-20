@@ -1,5 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import type { Theme } from '../../shared/appearance'
+import { trackAudioUrl } from '../../shared/library'
+import { LibraryPage } from '../pages/library/LibraryPage'
+import { useLocalQueue } from '../pages/library/useLocalQueue'
 import type { LocalTrack } from '../../shared/local-track'
 import type { VkMusicCommand } from '../../shared/vk-music'
 import type { AppBridge } from '../../shared/app-bridge'
@@ -23,10 +27,9 @@ const copy = {
   title: 'VK Music',
   navigation: 'Разделы',
   sections: { online: 'Онлайн', offline: 'Офлайн', downloads: 'Загрузки', settings: 'Настройки' },
-  library: 'Локальная библиотека',
-  noTrack: 'Выберите M4A или MP3, чтобы слушать музыку без сети.',
   downloads: 'Сохранить текущий трек можно в разделе «Онлайн».',
   settings: 'Сеанс VK',
+  appearanceError: 'Не удалось сохранить оформление.',
   open: 'Открыть VK Музыку',
   close: 'Закрыть VK Музыку',
   logout: 'Выйти из VK',
@@ -40,9 +43,14 @@ const copy = {
   saved: 'Трек сохранён',
   saveUnavailable: 'Трек недоступен для сохранения',
   saveFailed: 'Не удалось сохранить трек',
-  chooseLocal: 'Выбрать локальный трек',
   localPlayback: 'Локальный трек',
-  localUnavailable: 'Файл недоступен. Выберите его снова.',
+  localUnavailable: 'Файл недоступен.',
+  queueFailed: 'Не удалось продолжить локальное воспроизведение.',
+  previous: 'Предыдущий',
+  next: 'Следующий',
+  shuffle: 'Перемешать',
+  repeat: 'Повтор',
+  repeatModes: { off: 'Выключен', all: 'Очередь', one: 'Трек' },
   checking: 'Проверяем возможность сохранения входа.',
   persistent: 'Вход в VK сохраняется между запусками.',
   temporary: 'Текущий вход в VK действует до завершения приложения.',
@@ -62,16 +70,37 @@ function App() {
       return defaultTheme
     }
   })
+  const [appearanceError, setAppearanceError] = useState(false)
+  const appearanceEdits = useRef(0)
+  useEffect(() => {
+    void window.vkMusic.getAppearance().then(async (saved) => {
+      if (appearanceEdits.current) return
+      if (saved) {
+        setTheme(saved)
+      } else {
+        const previous = localStorage.getItem(themeStorageKey)
+        if (!previous) return
+        const migrated = await window.vkMusic.saveAppearance(readTheme(previous), true)
+        if (!appearanceEdits.current) setTheme(migrated)
+      }
+      localStorage.removeItem(themeStorageKey)
+    }).catch(() => setAppearanceError(true))
+  }, [])
   useLayoutEffect(() => {
     for (const [key, value] of Object.entries(themeTokens(theme))) {
       document.documentElement.style.setProperty(key, value)
     }
-    try {
-      localStorage.setItem(themeStorageKey, JSON.stringify(theme))
-    } catch {
-      // Apply changes for this window when storage is unavailable.
-    }
   }, [theme])
+
+  function changeAppearance(next: Theme) {
+    const edit = ++appearanceEdits.current
+    setTheme(next)
+    setAppearanceError(false)
+    void window.vkMusic.saveAppearance(next).catch(() => {
+      if (edit === appearanceEdits.current) setAppearanceError(true)
+    })
+  }
+
   const [section, setSection] = useState<Section>('offline')
   const [open, setOpen] = useState(false)
   const [hasSession, setHasSession] = useState(false)
@@ -87,19 +116,32 @@ function App() {
   const [trackPending, setTrackPending] = useState(true)
   const [trackUnavailable, setTrackUnavailable] = useState(false)
   const audio = useRef<HTMLAudioElement>(null)
+  const queue = useLocalQueue()
   const [localBlocked, setLocalBlocked] = useState(false)
   const request = useRef(0)
   const visible = open || pending === 'open'
 
+  const suspendLocal = useRef(queue.suspend)
+  suspendLocal.current = queue.suspend
+  const queueTrackId = useRef(queue.current?.id)
+  queueTrackId.current = queue.current?.id
   useEffect(() => window.vkMusic.onStopLocalPlayback(() => {
     setLocalBlocked(true)
     const element = audio.current
     if (!element) return true
+    suspendLocal.current(element, queueTrackId.current)
     element.pause()
     element.removeAttribute('src')
     element.load()
     return element.paused
   }), [])
+  useEffect(() => {
+    const flush = () => {
+      if (audio.current) suspendLocal.current(audio.current, queueTrackId.current)
+    }
+    window.addEventListener('pagehide', flush)
+    return () => window.removeEventListener('pagehide', flush)
+  }, [])
 
   useEffect(() => {
     void window.vkMusic.commandVkView('status')
@@ -156,8 +198,10 @@ function App() {
     try {
       await window.vkMusic.commandVkView(command)
       setLocalBlocked(command === 'use-vk-audio')
+      return true
     } catch {
       setPlaybackError(true)
+      return false
     } finally {
       setPending(null)
     }
@@ -167,7 +211,12 @@ function App() {
     setTrackPending(true)
     setTrackUnavailable(false)
     try {
-      setTrack(await window.vkMusic.commandLocalTrack('select'))
+      const selected = await window.vkMusic.commandLocalTrack('select')
+      if (selected && selected.url !== track?.url) {
+        if (audio.current) queue.suspend(audio.current, queue.current?.id)
+        queue.setUseLegacy(true)
+      }
+      setTrack(selected)
     } catch {
       setTrackUnavailable(true)
     } finally {
@@ -201,6 +250,12 @@ function App() {
       setSaving(false)
     }
   }
+
+  const current = queue.current
+  const playerName = current?.title ?? track?.name
+  const playerUrl = current ? current.available ? trackAudioUrl(current.id) : null : trackUnavailable ? null : track?.url
+  const [failedAudio, setFailedAudio] = useState<string>()
+  const audioKey = `${playerUrl ?? ''}/${queue.playback.revision}`
 
   const saveStatus = saveResult === 'saved' ? copy.saved : saveResult === 'unavailable' ? copy.saveUnavailable
     : saveResult === 'failed' ? copy.saveFailed : ''
@@ -256,13 +311,14 @@ function App() {
             <p role="status">{error || copy[sessionMode ?? 'checking']}</p>
           </section>
         )}
-        <section hidden={section !== 'offline'}>
-          <h2>{copy.library}</h2>
-          {!track && !trackUnavailable && !trackPending && <p>{copy.noTrack}</p>}
-          <button className={styles.primary} type="button" disabled={trackPending || pending !== null}
-            onClick={() => void chooseLocalTrack()}>{copy.chooseLocal}</button>
-          {(trackUnavailable || (track && !track.url)) && <p role="status">{copy.localUnavailable}</p>}
-          {localBlocked && track?.url && !trackUnavailable && (
+        <section className={styles.librarySection} hidden={section !== 'offline'}>
+          <LibraryPage disabled={trackPending || pending !== null || !queue.loaded || queue.busy}
+            activeTrack={current?.id} chooseFile={() => void chooseLocalTrack()}
+            play={(id, query) => {
+              setFailedAudio(undefined)
+              void queue.play(id, query, localBlocked ? () => switchAudio('use-local-audio') : undefined)
+            }} />
+          {localBlocked && playerUrl && (
             <button type="button" disabled={pending !== null}
               onClick={() => void switchAudio('use-local-audio')}>{copy.useLocalAudio}</button>
           )}
@@ -276,7 +332,10 @@ function App() {
         )}
         {section === 'settings' && (
           <div className={styles.settings}>
-            <AppearanceSettings theme={theme} onChange={setTheme} />
+            <div>
+              <AppearanceSettings theme={theme} onChange={changeAppearance} />
+              {appearanceError && <p role="status">{copy.appearanceError}</p>}
+            </div>
             <section className={styles.session}>
               <h2>{copy.settings}</h2>
               <p role="status">{error || copy[sessionMode ?? 'checking']}</p>
@@ -286,14 +345,45 @@ function App() {
           </div>
         )}
       </main>
-      {track && (
+      {playerName && (
         <footer className={styles.player} hidden={section === 'online' && visible} aria-label={copy.localPlayback}>
           <div className={styles.playerContent}>
-            <p>{track.name}</p>
-            {track.url && !trackUnavailable && !localBlocked && (
-              <audio ref={audio} controls preload="metadata" src={track.url}
-                aria-label={copy.localPlayback} onError={() => setTrackUnavailable(true)} />
+            <p>{playerName}
+              {current && queue.queue ? ` (${queue.queue.index + 1}/${queue.queue.length})` : ''}
+            </p>
+            {current && queue.queue && (
+              <div className={styles.queueControls}>
+                <button type="button" disabled={queue.busy || localBlocked} onClick={() => void queue.step('previous')}>
+                  {copy.previous}
+                </button>
+                <button type="button" disabled={queue.busy || localBlocked} onClick={() => void queue.step('next')}>
+                  {copy.next}
+                </button>
+                <button type="button" disabled={queue.busy} aria-pressed={queue.queue.shuffle}
+                  onClick={() => void queue.act({ type: 'shuffle', enabled: !queue.queue?.shuffle })}>{copy.shuffle}</button>
+                <select aria-label={copy.repeat} disabled={queue.busy} value={queue.queue.repeat}
+                  onChange={(event) => {
+                    const mode = event.target.value
+                    if (mode === 'off' || mode === 'all' || mode === 'one') void queue.act({ type: 'repeat', mode })
+                  }}>
+                  {Object.entries(copy.repeatModes).map(([value, label]) =>
+                    <option value={value} key={value}>{copy.repeat} — {label}</option>)}
+                </select>
+              </div>
             )}
+            {playerUrl && !localBlocked && (
+              <audio key={audioKey} ref={audio} controls preload="metadata" src={playerUrl} aria-label={copy.localPlayback}
+                onLoadedMetadata={(event) => current && queue.resume(event.currentTarget, queue.playback.revision)}
+                onTimeUpdate={(event) => queue.remember(event.currentTarget, current?.id)}
+                onPause={(event) => {
+                  if (!event.currentTarget.ended) queue.remember(event.currentTarget, current?.id, true)
+                }}
+                onSeeked={(event) => queue.remember(event.currentTarget, current?.id, true)}
+                onEnded={() => { if (current && !localBlocked) void queue.step('ended') }}
+                onError={() => setFailedAudio(audioKey)} />
+            )}
+            {(!playerUrl || failedAudio === audioKey || queue.failed) &&
+              <p role="status">{queue.failed ? copy.queueFailed : copy.localUnavailable}</p>}
           </div>
         </footer>
       )}

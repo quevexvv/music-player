@@ -136,7 +136,7 @@ export async function checkPlayback(window, sample) {
   await waitUntil(() => !onlineView.getVisible())
   dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [exportedTrack] })
   try {
-    await run('document.querySelector("main section:not([hidden]) button").click()')
+    await run('Array.from(document.querySelectorAll("main section:not([hidden]) button")).find(button => button.textContent === "Выбрать локальный трек").click()')
     await waitUntil(() => run('document.querySelector("footer")?.textContent.includes("VK Music.mp3")'))
   } finally {
     dialog.showOpenDialog = openDialog

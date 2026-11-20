@@ -5,6 +5,7 @@ import { realpathSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, URL } from 'node:url'
 import { BrowserWindow, session } from 'electron'
+import { checkLibrary } from './library.mjs'
 import { checkPlayback, createTestTone } from './playback.mjs'
 import { checkVkSource } from './vk-source.mjs'
 
@@ -52,6 +53,10 @@ export async function checkIntegration(window) {
     await Promise.all([otherRenderer.loadURL('about:blank'), isolatedVk.loadURL('https://vk.com/audio')])
     await assert.rejects(
       otherRenderer.webContents.executeJavaScript('window.vkMusic.commandLocalTrack("current")'),
+      /Invalid application command sender/,
+    )
+    await assert.rejects(
+      otherRenderer.webContents.executeJavaScript('window.vkMusic.commandLibrary({ type: "state" })'),
       /Invalid application command sender/,
     )
     assert.equal(await isolatedVk.webContents.executeJavaScript(
@@ -102,4 +107,5 @@ export async function checkIntegration(window) {
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
     return ${readAccent}
   })()`), '#bed9c8')
+  await checkLibrary(window)
 }

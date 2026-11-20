@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
-import { readFile, realpath, rename, stat, unlink, writeFile } from 'node:fs/promises'
+import { readFile, realpath, stat } from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute } from 'node:path'
 import { localAudioScheme } from '../../shared/local-track'
 import type { LocalTrack } from '../../shared/local-track'
+import { writeAtomicJson } from '../storage/atomic-json'
 
 interface RegisteredTrack {
   id: string
@@ -48,14 +49,7 @@ export class LocalTrackRegistration {
     if (!await resolveLocalTrack(path, directory)) throw new Error('The selected audio file is unavailable.')
 
     const record = { id: randomUUID(), path, directory }
-    const pending = `${this.settingsFile}.${record.id}.tmp`
-    await writeFile(pending, JSON.stringify(record), { flag: 'wx', mode: 0o600 })
-    try {
-      await rename(pending, this.settingsFile)
-    } catch (error) {
-      await unlink(pending).catch(() => {})
-      throw error
-    }
+    await writeAtomicJson(this.settingsFile, record)
     this.selected = record
     return this.current()
   }

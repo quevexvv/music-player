@@ -1,10 +1,15 @@
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { app, BrowserWindow, protocol, session } from 'electron'
+import { mkdir } from 'node:fs/promises'
+import { libraryChangedChannel } from '../shared/library'
 import { localAudioScheme } from '../shared/local-track'
+import { registerLibrary } from './ipc/library'
+import { LocalLibrary } from './library/library'
 import { registerLocalTrack } from './ipc/local-track'
 import { registerVkView } from './ipc/vk-view'
 import { LocalTrackRegistration } from './library/local-track'
+import { registerAppearance } from './storage/appearance'
 import { registerLocalAudio } from './protocols/local-audio'
 import { VkView } from './vk/view'
 
@@ -40,7 +45,15 @@ async function createWindow(): Promise<void> {
   window.webContents.on('will-frame-navigate', (event) => event.preventDefault())
   window.webContents.on('will-redirect', (event) => event.preventDefault())
   const tracks = new LocalTrackRegistration(join(app.getPath('userData'), 'local-track.json'))
-  registerLocalAudio(session.defaultSession, tracks)
+  const profile = app.getPath('userData')
+  await mkdir(profile, { recursive: true })
+  const library = new LocalLibrary(profile, () => {
+    if (!window.webContents.isDestroyed()) window.webContents.send(libraryChangedChannel)
+  })
+  registerLocalAudio(session.defaultSession, tracks, library)
+  registerLibrary(window, rendererUrl.href, library)
+  registerAppearance(window, rendererUrl.href, join(profile, 'appearance.json'))
+  window.once('closed', () => library.close())
   registerLocalTrack(window, rendererUrl.href, tracks)
   registerVkView(window, rendererUrl.href, new VkView(window))
 

@@ -1,9 +1,10 @@
-import { constants } from 'node:fs'
-import { open } from 'node:fs/promises'
-import { extname } from 'node:path'
+import { readFile } from 'node:fs/promises'
+import { dirname, extname, join } from 'node:path'
 import { Readable } from 'node:stream'
 import type { Session } from 'electron'
 import { localAudioScheme } from '../../shared/local-track'
+import type { LocalLibrary } from '../library/library'
+import { audioTypes, openAudioFile } from '../library/scan'
 import type { LocalTrackRegistration } from '../library/local-track'
 
 export function parseByteRange(header: string, size: number): { start: number; end: number } | null {
@@ -18,19 +19,27 @@ export function parseByteRange(header: string, size: number): { start: number; e
   return start <= end && start < size ? { start, end } : null
 }
 
-export function registerLocalAudio(session: Session, tracks: LocalTrackRegistration): void {
+export function registerLocalAudio(session: Session, tracks: LocalTrackRegistration, library: LocalLibrary): void {
   session.protocol.handle(localAudioScheme, async (request) => {
     const url = new URL(request.url)
-    const match = /^\/track\/([0-9a-f-]{36})$/.exec(url.pathname)
     if (request.method !== 'GET' || url.host !== 'library' || url.username || url.password ||
-      url.search || url.hash || !match) return new Response(null, { status: 404 })
+      url.search || url.hash) return new Response(null, { status: 404 })
 
-    const path = await tracks.resolve(match[1])
-    if (!path) return new Response(null, { status: 404 })
+    const artwork = /^\/artwork\/([0-9a-f]{64}\.(png|jpg))$/.exec(url.pathname)
+    if (artwork) {
+      const bytes = await readFile(join(library.artworkPath, artwork[1])).catch(() => null)
+      if (!bytes) return new Response(null, { status: 404 })
+      return new Response(new Uint8Array(bytes), {
+        headers: { 'content-type': artwork[2] === 'png' ? 'image/png' : 'image/jpeg', 'x-content-type-options': 'nosniff' },
+      })
+    }
 
-    const noFollow = process.platform === 'linux' ? constants.O_NOFOLLOW : 0
-    const file = await open(path, constants.O_RDONLY | noFollow).catch(() => null)
-    if (!file) return new Response(null, { status: 404 })
+    const match = /^\/track\/([0-9a-f-]{36})$/.exec(url.pathname)
+    if (!match) return new Response(null, { status: 404 })
+    const legacy = await tracks.resolve(match[1])
+    const opened = legacy ? await openAudioFile(legacy, dirname(legacy)) : await library.open(match[1])
+    if (!opened) return new Response(null, { status: 404 })
+    const { file, path } = opened
 
     let bodyOwned = false
     try {
@@ -42,7 +51,7 @@ export function registerLocalAudio(session: Session, tracks: LocalTrackRegistrat
 
       const { start, end } = range
       const headers = new Headers({
-        'content-type': extname(path).toLowerCase() === '.mp3' ? 'audio/mpeg' : 'audio/mp4',
+        'content-type': audioTypes[extname(path).toLowerCase()],
         'accept-ranges': 'bytes',
         'content-length': String(end - start + 1),
       })
