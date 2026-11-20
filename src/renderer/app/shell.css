@@ -1,0 +1,32 @@
+body {
+  margin: 0;
+  font-family: system-ui, sans-serif;
+}
+
+.toolbar {
+  box-sizing: border-box;
+  height: 64px;
+  display: flex;
+  flex-wrap: wrap;
+  align-content: center;
+  align-items: center;
+  gap: 0.25rem 1rem;
+  padding: 0.25rem 1rem;
+}
+
+.toolbar h1 {
+  margin: 0;
+  font-size: 1.2rem;
+}
+
+.status {
+  margin: 1rem;
+}
+
+.save-status:empty {
+  display: none;
+}
+
+.local-track-name {
+  overflow-wrap: anywhere;
+}

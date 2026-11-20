@@ -1,0 +1,18 @@
+import { expect, test } from 'vitest'
+import { isAllowedVkNavigation } from '../../src/main/vk/navigation'
+
+test.each([
+  ['https://vk.com/audio', true],
+  ['https://vk.ru/login?to=audio', true],
+  ['https://id.vk.ru/qr_auth', true],
+  ['https://vk.ru/feed', false],
+  ['https://id.vk.ru.evil.test/qr_auth', false],
+  ['https://guest@vk.ru/audio', false],
+  ['https://vk.ru:8443/audio', false],
+  ['http://vk.ru/audio', false],
+  ['file:///tmp/vk.html', false],
+  ['javascript:alert(1)', false],
+  ['invalid', false],
+])('checks VK navigation to %s', (url, allowed) => {
+  expect(isAllowedVkNavigation(url)).toBe(allowed)
+})

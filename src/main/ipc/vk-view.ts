@@ -1,0 +1,65 @@
+import { ipcMain } from 'electron'
+import type { BrowserWindow } from 'electron'
+import { vkMusicCommands } from '../../shared/vk-music'
+import { vkMusicChannel, vkSaveChannel, vkViewChannel, vkViewCommands } from '../../shared/vk-view'
+import type { VkViewCommand } from '../../shared/vk-view'
+import type { VkView } from '../vk/view'
+import { validateAppSender } from './app-sender'
+
+export function registerVkView(window: BrowserWindow, rendererUrl: string, view: VkView): void {
+  let clearingSession = false
+  let logoutRequired = false
+  let saving = false
+
+  ipcMain.handle(vkViewChannel, async (event, ...args: unknown[]) => {
+    validateAppSender(event, window, rendererUrl)
+    if (args.length !== 1 || !vkViewCommands.some((command) => command === args[0])) {
+      throw new Error('Invalid VK view command.')
+    }
+    const command = args[0] as VkViewCommand
+    if (command === 'status') return view.status()
+    if (clearingSession || (logoutRequired && command === 'open')) {
+      throw new Error('VK view is unavailable.')
+    }
+
+    if (command === 'logout') clearingSession = true
+    try {
+      const result = await view[command]()
+      if (command === 'logout') logoutRequired = false
+      return result
+    } catch {
+      if (command === 'logout') logoutRequired = true
+      throw new Error('VK view command failed.')
+    } finally {
+      if (command === 'logout') clearingSession = false
+    }
+  })
+
+  ipcMain.handle(vkMusicChannel, async (event, ...args: unknown[]) => {
+    validateAppSender(event, window, rendererUrl)
+    const command = vkMusicCommands.find((candidate) => candidate === args[0])
+    if (args.length !== 1 || !command || clearingSession || logoutRequired) {
+      throw new Error('Invalid or unavailable VK music command.')
+    }
+    return view.music(command)
+  })
+
+  ipcMain.handle(vkSaveChannel, async (event, ...args: unknown[]) => {
+    validateAppSender(event, window, rendererUrl)
+    if (args.length || saving || clearingSession || logoutRequired) return 'unavailable'
+    saving = true
+    try {
+      return await view.saveTrack()
+    } catch {
+      return 'failed'
+    } finally {
+      saving = false
+    }
+  })
+
+  window.once('closed', () => {
+    ipcMain.removeHandler(vkViewChannel)
+    ipcMain.removeHandler(vkMusicChannel)
+    ipcMain.removeHandler(vkSaveChannel)
+  })
+}
