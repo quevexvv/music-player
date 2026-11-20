@@ -3,6 +3,8 @@ import { link, open, realpath, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fetchMedia, mediaUrl, readManifest } from './dash'
 import type { MediaRequest } from './dash'
+import { isCompleteMp3 } from './direct-audio'
+import type { DirectTrack } from './direct-audio'
 import { completeM4a } from './m4a'
 
 interface Sample {
@@ -14,6 +16,12 @@ interface TrackSnapshot {
   samples: Sample[]
   headers: Buffer[]
   duration: number | null
+}
+
+export interface TrackResolutionStats {
+  manifestsRead: number
+  audioReplies: number
+  matched: number
 }
 
 function byteArray(value: unknown, min: number, max = min): value is number[] {
@@ -48,23 +56,26 @@ export async function resolveTrack(
   manifestUrls: string[],
   snapshot: TrackSnapshot,
   signal: AbortSignal,
+  stats?: TrackResolutionStats,
 ): Promise<Buffer | null> {
   let selected: Buffer | null = null
   for (const address of manifestUrls) {
     signal.throwIfAborted()
     const url = mediaUrl(address)
     if (!url) continue
-    const bytes = await fetchMedia(request, url, 'application/dash+xml', signal)
+    const bytes = await readCandidate(request, url, 'application/dash+xml', signal)
     if (!bytes) continue
     const manifest = readManifest(bytes.toString('utf8'), address)
     if (!manifest) continue
+    if (stats) stats.manifestsRead++
     if (snapshot.duration !== null && Math.abs(manifest.duration - snapshot.duration) > 0.5) continue
 
     const covered = new Set<Sample>()
     let file: Buffer | null = null
     for (const representation of manifest.representations) {
-      const audio = await fetchMedia(request, representation, 'audio/mp4', signal)
+      const audio = await readCandidate(request, representation, 'audio/mp4', signal)
       if (!audio) continue
+      if (stats) stats.audioReplies++
       const hits = snapshot.samples.filter(sample => audio.includes(sample.bytes))
       hits.forEach(sample => covered.add(sample))
       if (!hits.length || file) continue
@@ -73,6 +84,7 @@ export async function resolveTrack(
       file = completeM4a(audio, manifest.duration, initialization)
     }
     if (covered.size !== snapshot.samples.length) continue
+    if (stats) stats.matched++
     if (selected && (!file || !selected.equals(file))) return null
     if (!file) return null
     selected = file
@@ -80,7 +92,25 @@ export async function resolveTrack(
   return selected
 }
 
-export async function publishTrack(directory: string, audio: Buffer, signal: AbortSignal): Promise<void> {
+async function readCandidate(...args: Parameters<typeof fetchMedia>): Promise<Buffer | null> {
+  try {
+    return await fetchMedia(...args)
+  } catch {
+    args[3].throwIfAborted()
+    return null
+  }
+}
+
+export async function resolveDirectTrack(
+  request: MediaRequest, track: DirectTrack, url: URL, signal: AbortSignal, length?: number,
+): Promise<Buffer | null> {
+  const audio = await readCandidate(request, url, 'audio/mpeg', signal, length)
+  return audio && isCompleteMp3(audio, track.duration) ? audio : null
+}
+
+export async function publishTrack(
+  directory: string, audio: Buffer, signal: AbortSignal, format: 'm4a' | 'mp3' = 'm4a',
+): Promise<void> {
   const folder = await realpath(directory)
   const temporary = join(folder, `.vk-music-${randomUUID()}.part`)
   signal.throwIfAborted()
@@ -93,7 +123,7 @@ export async function publishTrack(directory: string, audio: Buffer, signal: Abo
     }
     for (let suffix = 1; suffix <= 100; suffix++) {
       signal.throwIfAborted()
-      const output = join(folder, suffix === 1 ? 'VK Music.m4a' : `VK Music (${suffix}).m4a`)
+      const output = join(folder, suffix === 1 ? `VK Music.${format}` : `VK Music (${suffix}).${format}`)
       try {
         await link(temporary, output)
         return

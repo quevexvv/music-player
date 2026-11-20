@@ -13,6 +13,7 @@
     "typecheck": "tsc -p tsconfig.node.json && tsc -p tsconfig.web.json",
     "lint": "eslint .",
     "test": "vitest run",
+    "test:integration": "electron tests/smoke.mjs --integration",
     "test:smoke": "electron tests/smoke.mjs",
     "prepare:electron": "node scripts/prepare-electron.mjs",
     "predev": "npm run prepare:electron"

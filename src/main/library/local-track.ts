@@ -12,7 +12,7 @@ interface RegisteredTrack {
 
 export async function resolveLocalTrack(path: string, directory: string): Promise<string | null> {
   if (!isAbsolute(path) || !isAbsolute(directory) || dirname(path) !== directory ||
-    extname(path).toLowerCase() !== '.m4a') {
+    !['.m4a', '.mp3'].includes(extname(path).toLowerCase())) {
     return null
   }
   try {

@@ -4,9 +4,21 @@ import { vkMusicCommands } from '../../shared/vk-music'
 import { vkMusicChannel, vkSaveChannel, vkViewChannel, vkViewCommands } from '../../shared/vk-view'
 import type { VkViewCommand } from '../../shared/vk-view'
 import type { VkView } from '../vk/view'
+import { PlaybackCoordinator } from '../playback/coordinator'
+import { stopLocalPlayback } from '../playback/local'
 import { validateAppSender } from './app-sender'
 
 export function registerVkView(window: BrowserWindow, rendererUrl: string, view: VkView): void {
+  const playback = new PlaybackCoordinator({
+    local: {
+      stop: (signal, deadline) => stopLocalPlayback(window.webContents, signal, deadline),
+      enable: () => window.webContents.setAudioMuted(false),
+    },
+    online: {
+      stop: () => view.setPlaybackEnabled(false),
+      enable: () => view.setPlaybackEnabled(true),
+    },
+  })
   let clearingSession = false
   let logoutRequired = false
   let saving = false
@@ -18,13 +30,18 @@ export function registerVkView(window: BrowserWindow, rendererUrl: string, view:
     }
     const command = args[0] as VkViewCommand
     if (command === 'status') return view.status()
-    if (clearingSession || (logoutRequired && command === 'open')) {
+    if (command === 'show' || command === 'hide') return view.setVisible(command === 'show')
+    if (clearingSession || (logoutRequired && (command === 'open' || command === 'use-vk-audio'))) {
       throw new Error('VK view is unavailable.')
     }
 
     if (command === 'logout') clearingSession = true
     try {
-      const result = await view[command]()
+      if (command === 'open') return await playback.run('online', () => view.open())
+      if (command === 'use-vk-audio') return await playback.run('online', () => {})
+      if (command === 'use-local-audio') return await playback.run('local', () => {})
+      if (command === 'close') return await playback.run('local', () => view.close())
+      const result = await playback.run('local', () => view.logout())
       if (command === 'logout') logoutRequired = false
       return result
     } catch {

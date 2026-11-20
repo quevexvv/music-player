@@ -12,3 +12,4 @@ npm run dev
 
 `npm run build` собирает main, preload и renderer в `out/`.
 `npm run typecheck`, `npm run lint` и `npm test` проверяют исходники и запускают unit-тесты.
+После сборки `npm run test:integration` запускает Electron с временным профилем и проверяет офлайн-старт, IPC и локальный аудиопротокол.

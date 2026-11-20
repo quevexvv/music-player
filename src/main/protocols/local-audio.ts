@@ -1,5 +1,6 @@
 import { constants } from 'node:fs'
 import { open } from 'node:fs/promises'
+import { extname } from 'node:path'
 import { Readable } from 'node:stream'
 import type { Session } from 'electron'
 import { localAudioScheme } from '../../shared/local-track'
@@ -41,7 +42,7 @@ export function registerLocalAudio(session: Session, tracks: LocalTrackRegistrat
 
       const { start, end } = range
       const headers = new Headers({
-        'content-type': 'audio/mp4',
+        'content-type': extname(path).toLowerCase() === '.mp3' ? 'audio/mpeg' : 'audio/mp4',
         'accept-ranges': 'bytes',
         'content-length': String(end - start + 1),
       })
