@@ -53,7 +53,7 @@ async function checkLargeIndex(window, root, screenshots) {
   try {
     const folder = db.prepare('SELECT id FROM folders WHERE path = ?').get(root).id
     const insert = db.prepare(`
-      INSERT INTO tracks VALUES (?, ?, ?, ?, '', '', ?, '', 1, NULL, 0, 0, 1)
+      INSERT INTO tracks VALUES (?, ?, ?, ?, '', '', ?, '', 1, NULL, 0, 0, 0, 1)
     `)
     db.exec('BEGIN')
     for (let index = 0; index < 10_000; index++) {
@@ -86,7 +86,8 @@ async function checkLargeIndex(window, root, screenshots) {
         button => button.textContent === 'Следующая страница')
       const first = await measure('Композиция', pages)
       const rows = document.querySelectorAll('main li button strong').length
-      const search = await measure('Композиция 06499', () => !pages())
+      const search = await measure('Композиция 06499', () => !pages() &&
+        document.querySelector('main li button strong')?.textContent === 'Композиция 06499')
       return { first, search, rows }
     })()
   `)
@@ -147,9 +148,23 @@ export async function checkLibrary(window) {
     button.click()
   })()`, true)
   await until(() => run('document.querySelector("audio")?.currentTime > 0'))
-  await run('const audio = document.querySelector("audio"); audio.pause(); audio.currentTime = 0.4; void 0')
+  // Dispatch the end event while the repeat IPC is still pending, then let the next file end naturally.
+  await run(`(() => {
+    const audio = document.querySelector('audio')
+    audio.pause()
+    const repeat = document.querySelector('select[aria-label="Повтор"]')
+    repeat.value = 'all'
+    repeat.dispatchEvent(new Event('change', { bubbles: true }))
+    audio.dispatchEvent(new Event('ended', { bubbles: true }))
+  })()`)
+  await until(async () => {
+    const queue = await command('queue')
+    return queue.track?.id === plain.id && queue.repeat === 'all'
+  })
+  await until(() => run(`document.querySelector('audio')?.src === ${JSON.stringify(mediaUrl)} &&
+    document.querySelector('audio').currentTime > 0`))
+  await run('(() => { const audio = document.querySelector("audio"); audio.pause(); audio.currentTime = 0.4 })()')
   await until(async () => Math.abs((await command('queue')).position - 0.4) < 0.02)
-  await command('repeat', { mode: 'all' })
   const playlist = await command('create-playlist', { name: 'Вечер' })
   await command('add-track', { id: playlist, track: known.id })
   await command('add-track', { id: playlist, track: plain.id })

@@ -15,6 +15,7 @@ export interface IndexedTrack {
   artwork: string | null
   size: number
   modified: number
+  changed: number
 }
 
 interface TrackRecord extends IndexedTrack {
@@ -96,36 +97,46 @@ export class LibraryDatabase {
     })
   }
 
-  state(scanning: ReadonlySet<string>): LibraryState {
+  state(scanning: ReadonlySet<string>, failed: ReadonlySet<string> = new Set()): LibraryState {
     return {
       folders: this.folders().map(({id, path, errors, unavailable}) => ({
         id, name: basename(path) || path, errors,
-        state: scanning.has(id) ? 'scanning' : unavailable ? 'unavailable' : 'ready',
+        state: scanning.has(id) ? 'scanning' : failed.has(id) ? 'error' : unavailable ? 'unavailable' : 'ready',
       })),
       playlists: this.db.prepare('SELECT id, name FROM playlists ORDER BY name_key').all() as LibraryState['playlists'],
     }
   }
 
-  indexed(folder: string): Map<string, IndexedTrack> {
+  indexed(folder: string): Map<string, TrackRecord> {
     const rows = this.db.prepare('SELECT * FROM tracks WHERE folder_id = ?').all(folder) as unknown as TrackRecord[]
     return new Map(rows.map((entry) => [entry.path, entry]))
   }
 
   applyScan(folder: string, tracks: IndexedTrack[], unavailable: boolean, errors: number) {
     this.transaction(() => {
-      this.db.prepare('UPDATE folders SET unavailable = ?, errors = ? WHERE id = ?').run(Number(unavailable), errors, folder)
-      this.db.prepare('UPDATE tracks SET available = 0 WHERE folder_id = ?').run(folder)
+      const existing = this.indexed(folder)
+      this.db.prepare(`UPDATE folders SET unavailable = ?, errors = ? WHERE id = ?
+        AND (unavailable != ? OR errors != ?)`).run(Number(unavailable), errors, folder, Number(unavailable), errors)
       const index = this.db.prepare(`
-        INSERT INTO tracks (id, folder_id, path, title, artist, album, search_text, album_key, duration, artwork, size, modified, available)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+        INSERT INTO tracks (id, folder_id, path, title, artist, album, search_text, album_key, duration, artwork, size, modified, changed, available)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
         ON CONFLICT(path) DO UPDATE SET
           folder_id = excluded.folder_id, title = excluded.title, artist = excluded.artist, album = excluded.album,
           search_text = excluded.search_text, album_key = excluded.album_key, duration = excluded.duration,
-          artwork = excluded.artwork, size = excluded.size, modified = excluded.modified, available = 1
+          artwork = excluded.artwork, size = excluded.size, modified = excluded.modified, changed = excluded.changed, available = 1
       `)
-      for (const { path, title, artist, album, duration, artwork, size, modified } of tracks) {
+      for (const { path, title, artist, album, duration, artwork, size, modified, changed } of tracks) {
+        const previous = existing.get(path)
+        existing.delete(path)
+        if (previous?.available && previous.size === size && previous.modified === modified &&
+            previous.changed === changed && previous.title === title && previous.artist === artist &&
+            previous.album === album && previous.duration === duration && previous.artwork === artwork) continue
         index.run(randomUUID(), folder, path, title, artist, album, normalized(`${title} ${artist} ${album}`),
-          normalized(album), duration, artwork, size, modified)
+          normalized(album), duration, artwork, size, modified, changed)
+      }
+      const markMissing = this.db.prepare('UPDATE tracks SET available = 0 WHERE id = ?')
+      for (const { id, available } of existing.values()) {
+        if (available) markMissing.run(id)
       }
     })
   }
@@ -193,13 +204,17 @@ export class LibraryDatabase {
 
   queue(): LocalQueue {
     const state = this.db.prepare(`
-      SELECT ${trackColumns}, s.seconds, s.shuffle, s.repeat, q.position,
+      SELECT ${trackColumns}, s.seconds, s.active, s.shuffle, s.repeat, q.position,
         (SELECT count(*) FROM queue_tracks) AS length
       FROM queue_state s LEFT JOIN tracks t ON t.id = s.track_id LEFT JOIN queue_tracks q ON q.track_id = t.id
-    `).get() as unknown as TrackRecord & { seconds: number; shuffle: number; repeat: RepeatMode; position: number | null; length: number }
+    `).get() as unknown as TrackRecord & { seconds: number; active: number; shuffle: number; repeat: RepeatMode; position: number | null; length: number }
+    const following = state.position === null ? [] : this.db.prepare(`
+      SELECT ${trackColumns} FROM queue_tracks q JOIN tracks t ON t.id = q.track_id
+      WHERE q.position > ? ORDER BY q.position LIMIT 5
+    `).all(state.position) as unknown as TrackRecord[]
     return {
-      track: state.id ? trackView(state) : null, position: state.seconds,
-      shuffle: Boolean(state.shuffle), repeat: state.repeat, index: state.position ?? -1, length: state.length,
+      track: state.id ? trackView(state) : null, following: following.map(trackView), position: state.seconds,
+      active: Boolean(state.active), shuffle: Boolean(state.shuffle), repeat: state.repeat, index: state.position ?? -1, length: state.length,
     }
   }
 
@@ -217,14 +232,14 @@ export class LibraryDatabase {
     if (!ids.includes(track)) throw new Error('Track unavailable.')
     this.transaction(() => {
       this.setQueue(ids, track, this.queue().shuffle)
-      this.db.prepare('UPDATE queue_state SET track_id = ?, seconds = 0').run(track)
+      this.db.prepare('UPDATE queue_state SET track_id = ?, seconds = 0, active = 1').run(track)
     })
     return this.queue()
   }
 
   step(direction: 'next' | 'previous' | 'ended', track: string): LocalQueue & { advanced: boolean } {
     const current = this.queue()
-    if (current.track?.id !== track) return { ...current, advanced: false }
+    if (!current.active || current.track?.id !== track) return { ...current, advanced: false }
     const rows = this.db.prepare('SELECT t.id, t.available FROM queue_tracks q JOIN tracks t ON t.id = q.track_id ORDER BY q.position')
       .all() as { id: string; available: number }[]
     const next = nextQueueTrack(rows.map(({id, available}) => ({id, available: Boolean(available)})),
@@ -233,6 +248,10 @@ export class LibraryDatabase {
       this.db.prepare('UPDATE queue_state SET track_id = ?, seconds = 0').run(next ?? track)
     }
     return { ...this.queue(), advanced: next !== undefined }
+  }
+
+  selectSingleFile() {
+    this.db.exec('UPDATE queue_state SET active = 0')
   }
 
   position(track: string, seconds: number) {

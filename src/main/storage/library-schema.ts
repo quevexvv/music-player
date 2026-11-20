@@ -18,6 +18,7 @@ export const librarySchema = `
     artwork TEXT,
     size INTEGER NOT NULL,
     modified REAL NOT NULL,
+    changed REAL NOT NULL,
     available INTEGER NOT NULL
   ) STRICT;
   CREATE INDEX tracks_folder ON tracks(folder_id);
@@ -43,6 +44,7 @@ export const librarySchema = `
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     track_id TEXT REFERENCES tracks(id) ON DELETE SET NULL,
     seconds REAL NOT NULL DEFAULT 0,
+    active INTEGER NOT NULL DEFAULT 1,
     shuffle INTEGER NOT NULL DEFAULT 0,
     repeat TEXT NOT NULL DEFAULT 'off' CHECK (repeat IN ('off', 'all', 'one'))
   ) STRICT;

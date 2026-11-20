@@ -54,7 +54,7 @@ async function createWindow(): Promise<void> {
   registerLibrary(window, rendererUrl.href, library)
   registerAppearance(window, rendererUrl.href, join(profile, 'appearance.json'))
   window.once('closed', () => library.close())
-  registerLocalTrack(window, rendererUrl.href, tracks)
+  registerLocalTrack(window, rendererUrl.href, tracks, () => library.database.selectSingleFile())
   registerVkView(window, rendererUrl.href, new VkView(window))
 
   await window.loadURL(rendererUrl.href)

@@ -11,6 +11,7 @@ export class LocalLibrary {
   readonly database: LibraryDatabase
   readonly artworkPath: string
   private readonly scans = new Map<string, AbortController>()
+  private readonly failed = new Set<string>()
   private readonly watchers = new Map<string, FSWatcher>()
   private readonly pending = new Map<string, NodeJS.Timeout>()
   private readonly refresh: NodeJS.Timeout
@@ -78,6 +79,7 @@ export class LocalLibrary {
     void scanFolder(folder.path, this.database.indexed(id), this.artworkPath, controller.signal).then((result) => {
       if (controller.signal.aborted) return
       this.database.applyScan(id, result.tracks, result.unavailable, result.errors)
+      this.failed.delete(id)
       if (result.unavailable) {
         this.watchers.get(id)?.close()
         this.watchers.delete(id)
@@ -85,7 +87,10 @@ export class LocalLibrary {
         this.watchFolder(folder)
       }
     }).catch(() => {
-      if (!controller.signal.aborted) this.database.applyScan(id, [], true, 1)
+      if (!controller.signal.aborted) {
+        this.failed.add(id)
+        console.error('Could not update the library index.')
+      }
     }).finally(() => {
       this.scans.delete(id)
       if (!this.closed) this.notify()
@@ -112,13 +117,14 @@ export class LocalLibrary {
   command(command: Exclude<LibraryCommand, { type: 'add-folder' }>) {
     const database = this.database
     switch (command.type) {
-      case 'state': return database.state(new Set(this.scans.keys()))
+      case 'state': return database.state(new Set(this.scans.keys()), this.failed)
       case 'scan': return this.scan(command.id)
       case 'cancel-scan': return this.cancel(command.id)
       case 'remove-folder':
         this.cancel(command.id)
         this.watchers.get(command.id)?.close()
         this.watchers.delete(command.id)
+        this.failed.delete(command.id)
         database.removeFolder(command.id)
         this.notify()
         return

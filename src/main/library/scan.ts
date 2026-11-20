@@ -50,7 +50,7 @@ export async function openAudioFile(path: string, root: string, previous?: Stats
   try {
     const opened = await file.stat()
     if (opened.isFile() && opened.dev === info.dev && opened.ino === info.ino &&
-        opened.size === info.size && opened.mtimeMs === info.mtimeMs &&
+        opened.size === info.size && opened.mtimeMs === info.mtimeMs && opened.ctimeMs === info.ctimeMs &&
         await realpath(path) === path && await realpath(root) === root) {
       return { file, path }
     }
@@ -131,19 +131,20 @@ export async function scanFolder(
           try {
             const info = await audioFileInfo(path, root)
             if (!info) throw new Error('Invalid audio file.')
+            const opened = await openAudioFile(path, root, info)
+            if (!opened) throw new Error('File is unavailable.')
             const previous = indexed.get(path)
-            if (previous?.modified === info.mtimeMs && previous.size === info.size) {
+            if (previous?.modified === info.mtimeMs && previous.changed === info.ctimeMs && previous.size === info.size) {
+              await opened.file.close()
               result.tracks.push(previous)
               continue
             }
-            const opened = await openAudioFile(path, root, info)
-            if (!opened) throw new Error('File changed during scan.')
             const { common, format } = await readMetadata(opened.file, path, info.size, signal)
             signal.throwIfAborted()
             if (!format.codec || format.hasAudio === false) throw new Error('Invalid audio file.')
             const current = await audioFileInfo(path, root)
             if (!current || current.dev !== info.dev || current.ino !== info.ino ||
-                current.size !== info.size || current.mtimeMs !== info.mtimeMs) {
+                current.size !== info.size || current.mtimeMs !== info.mtimeMs || current.ctimeMs !== info.ctimeMs) {
               throw new Error('File changed during scan.')
             }
             const artwork = await cacheArtwork(artworks, common.picture?.[0]).catch(() => {
@@ -154,7 +155,7 @@ export async function scanFolder(
               path, title: common.title?.slice(0, 500).trim() || basename(path, extname(path)),
               artist: common.artist?.slice(0, 500).trim() || '', album: common.album?.slice(0, 500).trim() || '',
               duration: Number.isFinite(format.duration) ? Math.max(0, format.duration!) : 0,
-              artwork, size: info.size, modified: info.mtimeMs,
+              artwork, size: info.size, modified: info.mtimeMs, changed: info.ctimeMs,
             })
           } catch {
             signal.throwIfAborted()

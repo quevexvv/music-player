@@ -24,7 +24,7 @@ export interface LibraryPage {
 }
 
 export interface LibraryState {
-  folders: { id: string; name: string; state: 'ready' | 'scanning' | 'unavailable'; errors: number }[]
+  folders: { id: string; name: string; state: 'ready' | 'scanning' | 'unavailable' | 'error'; errors: number }[]
   playlists: { id: string; name: string }[]
 }
 
@@ -32,6 +32,8 @@ export type RepeatMode = 'off' | 'all' | 'one'
 
 export interface LocalQueue {
   track: LibraryTrack | null
+  following: LibraryTrack[]
+  active: boolean
   position: number
   shuffle: boolean
   repeat: RepeatMode

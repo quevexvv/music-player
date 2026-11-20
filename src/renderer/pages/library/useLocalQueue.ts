@@ -3,6 +3,7 @@ import type { LibraryCommand, LibraryResult, LocalQueue, TrackQuery } from '../.
 
 type QueueAction = Extract<LibraryCommand, { type: 'play' | 'step' | 'repeat' | 'shuffle' }>
 type Playback = { revision: number; auto: boolean; position: number }
+type EndAction = Extract<LibraryCommand, { type: 'step' }>
 
 export function useLocalQueue() {
   const [queue, setQueue] = useState<LocalQueue>()
@@ -15,6 +16,8 @@ export function useLocalQueue() {
   const latestTrack = useRef<string | undefined>(undefined)
   const lastWrite = useRef(0)
   const inFlight = useRef(false)
+  const playbackRevision = useRef(0)
+  const deferredEnd = useRef<{ command: EndAction; revision: number } | undefined>(undefined)
 
   useEffect(() => {
     let current = true
@@ -52,12 +55,12 @@ export function useLocalQueue() {
   function suspend(element: HTMLAudioElement, track: string | undefined) {
     if (!track) return
     remember(element, track, true)
-    restore.current = { revision: playback.revision, auto: false, position: element.currentTime }
+    restore.current = { revision: playbackRevision.current, auto: false, position: element.currentTime }
   }
 
   function resume(element: HTMLAudioElement, revision: number) {
-    const requested = restore.current
-    if (!requested || requested.revision !== revision) return
+    const requested = restore.current?.revision === revision
+      ? restore.current : { auto: false, position: queue?.position ?? 0 }
     restore.current = undefined
     if (requested.position > 0 && Number.isFinite(element.duration)) {
       element.currentTime = Math.min(requested.position, element.duration)
@@ -68,7 +71,12 @@ export function useLocalQueue() {
   }
 
   async function act<C extends QueueAction>(command: C, prepare?: () => Promise<boolean>) {
-    if (inFlight.current) return
+    if (inFlight.current) {
+      if (command.type === 'step' && command.direction === 'ended') {
+        deferredEnd.current = { command, revision: playbackRevision.current }
+      }
+      return
+    }
     inFlight.current = true
     setBusy(true)
     setFailed(false)
@@ -79,19 +87,25 @@ export function useLocalQueue() {
       if (command.type === 'play' || ('advanced' in result && result.advanced)) {
         latestTrack.current = result.track?.id
         setUseLegacy(false)
-        const requested = { revision: playback.revision + 1, auto: true, position: 0 }
+        const requested = { revision: ++playbackRevision.current, auto: true, position: 0 }
         restore.current = requested
         setPlayback(requested)
       }
     } catch {
       setFailed(true)
     } finally {
-      setBusy(false)
       inFlight.current = false
+      const deferred = deferredEnd.current
+      deferredEnd.current = undefined
+      if (deferred?.revision === playbackRevision.current && deferred.command.track === latestTrack.current) {
+        void act(deferred.command)
+      } else {
+        setBusy(false)
+      }
     }
   }
 
-  const current = useLegacy ? null : queue?.track
+  const current = useLegacy || !queue?.active ? null : queue.track
   const play = (track: string, query: TrackQuery, prepare?: () => Promise<boolean>) =>
     act({ type: 'play', track, query }, prepare)
   const step = (direction: 'next' | 'previous' | 'ended') =>

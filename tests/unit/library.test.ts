@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -14,7 +14,7 @@ afterEach(async () => { await rm(temp, { recursive: true, force: true }) })
 
 const query = { search: '', album: '', playlist: '' }
 const makeTrack = (path: string, title: string): IndexedTrack => ({
-  path, title, artist: 'Исполнитель', album: 'Ночь', duration: 12, artwork: null, size: 100, modified: 1,
+  path, title, artist: 'Исполнитель', album: 'Ночь', duration: 12, artwork: null, size: 100, modified: 1, changed: 1,
 })
 
 describe('local library persistence', () => {
@@ -28,7 +28,8 @@ describe('local library persistence', () => {
     const [a, b] = db.page(query, 0).tracks
     expect(db.page({ ...query, search: 'ИСПОЛНИТЕЛЬ', album: 'НОЧ' }, 0).total).toBe(2)
     expect(db.page({ ...query, search: '%' }, 0).total).toBe(0)
-    expect(() => db.applyScan(folder, [first, { ...second, size: Number.NaN }], false, 0)).toThrow()
+    expect(() => db.applyScan(folder, [{ ...first, title: 'Новое название' }, { ...second, size: Number.NaN }], false, 0)).toThrow()
+    expect(db.page(query, 0).tracks.map(({ title }) => title)).toEqual(['Альфа', 'Бета'])
     expect(db.page(query, 0).tracks.every(({ available }) => available)).toBe(true)
 
     const playlist = db.createPlaylist('Вечер')
@@ -45,11 +46,13 @@ describe('local library persistence', () => {
 
     const reopened = new LibraryDatabase(file)
     try {
-      expect(reopened.queue()).toMatchObject({ track: { id: b.id }, position: 2.4, repeat: 'all', length: 2 })
+      expect(reopened.queue()).toMatchObject({ track: { id: b.id }, position: 2.4, repeat: 'all', length: 2, active: true })
       expect(reopened.page({ ...query, playlist }, 0).tracks.map(({ id }) => id)).toEqual([b.id, a.id])
       reopened.applyScan(folder, [first], false, 0)
       expect(reopened.queue().track?.available).toBe(false)
       expect(reopened.step('next', b.id)).toMatchObject({ track: { id: a.id }, position: 0, advanced: true })
+      reopened.selectSingleFile()
+      expect(reopened.step('ended', a.id)).toMatchObject({ track: { id: a.id }, active: false, advanced: false })
       reopened.removeFolder(folder)
       expect(reopened.page(query, 0).total).toBe(0)
       expect(reopened.page({ ...query, playlist }, 0).tracks.every(({ available }) => !available)).toBe(true)
@@ -100,6 +103,8 @@ describe('background indexing', () => {
     await Promise.all([writeFile(track, fixture), writeFile(other, fixture), writeFile(join(root, 'invalid.mp3'), '')])
     await symlink(outside, join(root, 'linked'), 'junction')
     const signal = new AbortController().signal
+    const timestamp = new Date('2025-01-01T00:00:00Z')
+    await utimes(track, timestamp, timestamp)
     const result = await scanFolder(root, new Map(), artwork, signal)
     expect(result).toMatchObject({ unavailable: false, errors: 1, tracks: [{ title: 'Музыка', artwork: null }] })
     expect(await openAudioFile(other, root)).toBeNull()
@@ -109,6 +114,12 @@ describe('background indexing', () => {
     await opened?.file.close()
     const cache = new Map(result.tracks.map((entry) => [entry.path, entry]))
     expect(await scanFolder(root, cache, artwork, signal)).toEqual(result)
+    const replacement = join(root, 'replace.tmp')
+    await writeFile(replacement, Buffer.alloc(fixture.length))
+    await utimes(replacement, timestamp, timestamp)
+    await rename(replacement, track)
+    expect((await stat(track)).mtimeMs).toBe(result.tracks[0].modified)
+    expect(await scanFolder(root, cache, artwork, signal)).toMatchObject({ errors: 2, tracks: [] })
     const controller = new AbortController()
     const scan = scanFolder(root, cache, artwork, controller.signal)
     controller.abort()

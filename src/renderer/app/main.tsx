@@ -45,12 +45,13 @@ const copy = {
   saveFailed: 'Не удалось сохранить трек',
   localPlayback: 'Локальный трек',
   localUnavailable: 'Файл недоступен.',
+  fileSelectionFailed: 'Не удалось открыть выбранный файл.',
   queueFailed: 'Не удалось продолжить локальное воспроизведение.',
   previous: 'Предыдущий',
   next: 'Следующий',
   shuffle: 'Перемешать',
   repeat: 'Повтор',
-  repeatModes: { off: 'Выключен', all: 'Очередь', one: 'Трек' },
+  repeatModes: { off: 'Без повтора', all: 'Вся очередь', one: 'Один трек' },
   checking: 'Проверяем возможность сохранения входа.',
   persistent: 'Вход в VK сохраняется между запусками.',
   temporary: 'Текущий вход в VK действует до завершения приложения.',
@@ -115,6 +116,7 @@ function App() {
   const [track, setTrack] = useState<LocalTrack | null>(null)
   const [trackPending, setTrackPending] = useState(true)
   const [trackUnavailable, setTrackUnavailable] = useState(false)
+  const [trackSelectFailed, setTrackSelectFailed] = useState(false)
   const audio = useRef<HTMLAudioElement>(null)
   const queue = useLocalQueue()
   const [localBlocked, setLocalBlocked] = useState(false)
@@ -209,16 +211,17 @@ function App() {
 
   async function chooseLocalTrack() {
     setTrackPending(true)
-    setTrackUnavailable(false)
+    setTrackSelectFailed(false)
     try {
       const selected = await window.vkMusic.commandLocalTrack('select')
-      if (selected && selected.url !== track?.url) {
+      if (selected?.url && selected.url !== track?.url) {
         if (audio.current) queue.suspend(audio.current, queue.current?.id)
         queue.setUseLegacy(true)
       }
       setTrack(selected)
+      setTrackUnavailable(false)
     } catch {
-      setTrackUnavailable(true)
+      setTrackSelectFailed(true)
     } finally {
       setTrackPending(false)
     }
@@ -313,7 +316,7 @@ function App() {
         )}
         <section className={styles.librarySection} hidden={section !== 'offline'}>
           <LibraryPage disabled={trackPending || pending !== null || !queue.loaded || queue.busy}
-            activeTrack={current?.id} chooseFile={() => void chooseLocalTrack()}
+            queue={current ? queue.queue : undefined} chooseFile={() => void chooseLocalTrack()}
             play={(id, query) => {
               setFailedAudio(undefined)
               void queue.play(id, query, localBlocked ? () => switchAudio('use-local-audio') : undefined)
@@ -322,6 +325,9 @@ function App() {
             <button type="button" disabled={pending !== null}
               onClick={() => void switchAudio('use-local-audio')}>{copy.useLocalAudio}</button>
           )}
+          {trackUnavailable && <p role="status">{copy.localUnavailable}</p>}
+          {trackSelectFailed && <p role="alert">{copy.fileSelectionFailed}</p>}
+          {queue.failed && !playerName && <p role="status">{copy.queueFailed}</p>}
           {playbackError && <p role="status">{copy.closeError}</p>}
         </section>
         {section === 'downloads' && (
@@ -367,13 +373,16 @@ function App() {
                     if (mode === 'off' || mode === 'all' || mode === 'one') void queue.act({ type: 'repeat', mode })
                   }}>
                   {Object.entries(copy.repeatModes).map(([value, label]) =>
-                    <option value={value} key={value}>{copy.repeat} — {label}</option>)}
+                    <option value={value} key={value}>{label}</option>)}
                 </select>
               </div>
             )}
             {playerUrl && !localBlocked && (
               <audio key={audioKey} ref={audio} controls preload="metadata" src={playerUrl} aria-label={copy.localPlayback}
-                onLoadedMetadata={(event) => current && queue.resume(event.currentTarget, queue.playback.revision)}
+                onLoadedMetadata={(event) => {
+                  setFailedAudio((failed) => failed === audioKey ? undefined : failed)
+                  if (current) queue.resume(event.currentTarget, queue.playback.revision)
+                }}
                 onTimeUpdate={(event) => queue.remember(event.currentTarget, current?.id)}
                 onPause={(event) => {
                   if (!event.currentTarget.ended) queue.remember(event.currentTarget, current?.id, true)
