@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { realpathSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fileURLToPath, URL } from 'node:url'
 import { BrowserWindow, session } from 'electron'
 import { checkPlayback, createTestTone } from './playback.mjs'
@@ -13,10 +13,10 @@ const mediaUrl = `vk-local-audio://library/track/${id}`
 const sample = createTestTone()
 
 export function prepareIntegration(profile) {
-  profile = realpathSync(profile)
-  const path = join(profile, 'sample.m4a')
-  writeFileSync(path, sample)
-  writeFileSync(join(profile, 'local-track.json'), JSON.stringify({ id, path, directory: profile }))
+  const samplePath = join(profile, 'sample.m4a')
+  writeFileSync(samplePath, sample)
+  const path = realpathSync.native(samplePath)
+  writeFileSync(join(profile, 'local-track.json'), JSON.stringify({ id, path, directory: dirname(path) }))
 }
 
 export async function checkIntegration(window) {
