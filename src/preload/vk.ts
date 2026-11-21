@@ -1,6 +1,7 @@
 import { ipcRenderer } from 'electron'
-import { vkMusicCommands, vkPageRequestChannel, vkReadTrack } from '../shared/vk-music'
+import { vkAddCurrentTrack, vkMusicCommands, vkPageRequestChannel, vkReadTrack } from '../shared/vk-music'
 import type { VkPageRequest } from '../shared/vk-music'
+import { addCurrentVkTrack } from './vk-add-track'
 import { readVkMusicDocument } from './vk-music-document'
 import { observeVkSource, readVkSource } from './vk-source'
 
@@ -11,7 +12,7 @@ if (process.isMainFrame && vkOrigins.includes(location.origin)) {
 }
 
 function listenForRequests(): void {
-  ipcRenderer.on(vkPageRequestChannel, (event, request: VkPageRequest) => {
+  ipcRenderer.on(vkPageRequestChannel, async (event, request: VkPageRequest) => {
     const [port] = event.ports
     if (!port) return
 
@@ -23,7 +24,10 @@ function listenForRequests(): void {
       }
 
       if (request.command === vkReadTrack) port.postMessage(readVkSource())
+      else if (request.command === vkAddCurrentTrack) port.postMessage(await addCurrentVkTrack(document, request.deadline))
       else if (vkMusicCommands.includes(request.command)) port.postMessage(readVkMusicDocument(document, request.command))
+    } catch {
+      // A changed or closed VK document may no longer be able to reply.
     } finally {
       port.close()
     }

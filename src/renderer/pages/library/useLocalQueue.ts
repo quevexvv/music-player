@@ -25,8 +25,10 @@ export function useLocalQueue() {
       void window.vkMusic.commandLibrary({ type: 'queue' }).then((next) => {
         if (!current) return
         setQueue(next)
+        const trackChanged = latestTrack.current !== next.track?.id
+        latestTrack.current = next.track?.id
+        if (trackChanged && !initial) restore.current = undefined
         if (initial) {
-          latestTrack.current = next.track?.id
           const restored = { revision: 0, auto: false, position: next.position }
           restore.current = restored
           setPlayback(restored)

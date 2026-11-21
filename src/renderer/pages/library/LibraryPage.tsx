@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { libraryPageSize } from '../../../shared/library'
 import type { LibraryCommand, LibraryPage as TrackPage, LibraryState, LibraryTrack, LocalQueue, TrackQuery } from '../../../shared/library'
@@ -39,9 +39,9 @@ const copy = {
   failed: 'Не удалось выполнить действие. Проверьте доступность папки или название плейлиста и повторите попытку.',
   retry: 'Повторить',
   unknownArtist: 'Неизвестный исполнитель',
-  missing: 'Файл недоступен',
-  previous: 'Предыдущая страница',
-  next: 'Следующая страница',
+  trash: 'Удалить',
+  trashFailed: 'Не удалось переместить файл в корзину.',
+  more: 'Показать ещё',
 }
 
 interface Props {
@@ -62,19 +62,21 @@ function Artwork({ url }: { url: string | null }) {
 
 export function LibraryPage({ disabled, queue, chooseFile, play }: Props) {
   const [library, setLibrary] = useState<LibraryState>()
-  const [results, setResults] = useState<{ page: TrackPage; query: TrackQuery; offset: number }>()
+  const [results, setResults] = useState<{ page: TrackPage; query: TrackQuery }>()
+  const previous = useRef<{ page: TrackPage; query: TrackQuery; revision: number }>(undefined)
   const [query, setQuery] = useState(initialQuery)
   const [appliedQuery, setAppliedQuery] = useState(initialQuery)
-  const [offset, setOffset] = useState(0)
+  const [limit, setLimit] = useState(libraryPageSize)
+  const [loadingMore, setLoadingMore] = useState(false)
   const [revision, setRevision] = useState(0)
   const [grid, setGrid] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [failed, setFailed] = useState(false)
+  const [failed, setFailed] = useState('')
   const [loadFailed, setLoadFailed] = useState(false)
   const [playlistName, setPlaylistName] = useState('')
   const [target, setTarget] = useState('')
   const [adding, setAdding] = useState<string>()
-  const page = results?.query === appliedQuery && results.offset === offset ? results.page : undefined
+  const page = results?.query === appliedQuery ? results.page : undefined
   const canReorder = !appliedQuery.search.trim() && !appliedQuery.album.trim()
 
   const refresh = () => setRevision((value) => value + 1)
@@ -92,30 +94,44 @@ export function LibraryPage({ disabled, queue, chooseFile, play }: Props) {
   useEffect(() => {
     const timer = window.setTimeout(() => {
       setAppliedQuery(query)
-      setOffset(0)
+      setLimit(libraryPageSize)
     }, 150)
     return () => window.clearTimeout(timer)
   }, [query])
 
   useEffect(() => {
-    let current = true
-    void window.vkMusic.commandLibrary({ type: 'page', query: appliedQuery, offset }).then((value) => {
-      if (!current) return
-      if (offset && offset >= value.total) {
-        setOffset(Math.max(0, Math.ceil(value.total / libraryPageSize) - 1) * libraryPageSize)
-      } else {
-        setResults({ page: value, query: appliedQuery, offset })
+    let active = true
+    async function load() {
+      const cached = previous.current
+      const base = cached?.query === appliedQuery && cached.revision === revision ? cached.page : undefined
+      const tracks = [...(base?.tracks ?? [])]
+      let total = base?.total ?? Infinity
+      setLoadingMore(true)
+      try {
+        while (active && tracks.length < Math.min(limit, total)) {
+          const page = await window.vkMusic.commandLibrary({ type: 'page', query: appliedQuery, offset: tracks.length })
+          total = page.total
+          if (!page.tracks.length) break
+          tracks.push(...page.tracks)
+        }
+        if (!active) return
+        const result = { page: { tracks, total }, query: appliedQuery }
+        previous.current = { ...result, revision }
+        setResults(result)
         setLoadFailed(false)
+      } catch {
+        if (active) setLoadFailed(true)
+      } finally {
+        if (active) setLoadingMore(false)
       }
-    }).catch(() => {
-      if (current) setLoadFailed(true)
-    })
-    return () => { current = false }
-  }, [appliedQuery, offset, revision])
+    }
+    void load()
+    return () => { active = false }
+  }, [appliedQuery, limit, revision])
 
   async function change(command: LibraryCommand) {
     setBusy(true)
-    setFailed(false)
+    setFailed('')
     try {
       const result = await window.vkMusic.commandLibrary(command)
       if (command.type === 'create-playlist' && typeof result === 'string') {
@@ -126,7 +142,7 @@ export function LibraryPage({ disabled, queue, chooseFile, play }: Props) {
       if (command.type === 'add-track') setAdding(undefined)
       refresh()
     } catch {
-      setFailed(true)
+      setFailed(command.type === 'trash-track' ? copy.trashFailed : copy.failed)
     } finally {
       setBusy(false)
     }
@@ -145,18 +161,17 @@ export function LibraryPage({ disabled, queue, chooseFile, play }: Props) {
           <Artwork key={track.artwork ?? 'none'} url={track.artwork} />
           <span className={styles.trackText}>
             <strong title={track.title}>{track.title}</strong>
-            <span>{[track.artist || copy.unknownArtist, track.album].filter(Boolean).join(' / ')}</span>
-            {!track.available && <span>{copy.missing}</span>}
+            <span>{track.artist || copy.unknownArtist}</span>
           </span>
         </button>
         {appliedQuery.playlist ? (
           <div className={styles.rowActions}>
             {canReorder && (
               <>
-                <button type="button" disabled={busy || offset + index === 0} onClick={() => void change({
+                <button type="button" disabled={busy || index === 0} onClick={() => void change({
                   type: 'move-track', id: appliedQuery.playlist, track: track.id, delta: -1,
                 })}>{copy.up}</button>
-                <button type="button" disabled={busy || offset + index + 1 >= (page?.total ?? 0)} onClick={() => void change({
+                <button type="button" disabled={busy || index + 1 >= (page?.total ?? 0)} onClick={() => void change({
                   type: 'move-track', id: appliedQuery.playlist, track: track.id, delta: 1,
                 })}>{copy.down}</button>
               </>
@@ -176,8 +191,10 @@ export function LibraryPage({ disabled, queue, chooseFile, play }: Props) {
                 type: 'add-track', id: target, track: track.id,
               })}>{copy.add}</button>
             </div>
-          ) : <button type="button" onClick={() => setAdding(track.id)}>{copy.addTo}</button>
+          ) : <div className={styles.rowActions}><button type="button" onClick={() => setAdding(track.id)}>{copy.addTo}</button></div>
         )}
+        <button className={styles.trash} type="button" disabled={busy} aria-label={`${copy.trash}: ${track.title}`}
+          onClick={() => void change({ type: 'trash-track', track: track.id })}>{copy.trash}</button>
       </li>
     )
   }
@@ -212,8 +229,8 @@ export function LibraryPage({ disabled, queue, chooseFile, play }: Props) {
           </ul>
         </details>
       )}
-      {(failed || loadFailed) && <p role="alert">{copy.failed} <button type="button" onClick={() => {
-        setFailed(false)
+      {(failed || loadFailed) && <p role="alert">{failed || copy.failed} <button type="button" onClick={() => {
+        setFailed('')
         refresh()
       }}>{copy.retry}</button></p>}
       <div className={styles.filters}>
@@ -246,12 +263,12 @@ export function LibraryPage({ disabled, queue, chooseFile, play }: Props) {
       <div className={queue?.track ? styles.withQueue : undefined}>
         <div>
           {!!page?.tracks.length && <ul className={grid ? styles.grid : styles.list}>{page.tracks.map(renderTrack)}</ul>}
-          {(page?.total ?? 0) > libraryPageSize && (
-            <div className={styles.rowActions}>
-              <button type="button" disabled={!offset} onClick={() => setOffset(offset - libraryPageSize)}>{copy.previous}</button>
-              <span>{offset + 1}–{offset + (page?.tracks.length ?? 0)} / {page?.total}</span>
-              <button type="button" disabled={offset + libraryPageSize >= (page?.total ?? 0)}
-                onClick={() => setOffset(offset + libraryPageSize)}>{copy.next}</button>
+          {page && page.tracks.length < page.total && (
+            <div className={styles.more}>
+              <span>{page.tracks.length} / {page.total}</span>
+              <button type="button" disabled={loadingMore} onClick={() => setLimit(limit + libraryPageSize)}>
+                {copy.more}
+              </button>
             </div>
           )}
         </div>
@@ -270,7 +287,6 @@ export function LibraryPage({ disabled, queue, chooseFile, play }: Props) {
                   {queue.following.map((track) => (
                     <li key={track.id}>
                       <span>{track.title}</span>
-                      {!track.available && <small>{copy.missing}</small>}
                     </li>
                   ))}
                 </ol>

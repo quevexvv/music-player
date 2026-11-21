@@ -5,9 +5,9 @@ import { trackAudioUrl } from '../../shared/library'
 import { LibraryPage } from '../pages/library/LibraryPage'
 import { useLocalQueue } from '../pages/library/useLocalQueue'
 import type { LocalTrack } from '../../shared/local-track'
-import type { VkMusicCommand } from '../../shared/vk-music'
+import type { VkMixFailure, VkMusicCommand } from '../../shared/vk-music'
 import type { AppBridge } from '../../shared/app-bridge'
-import type { VkSaveResult, VkSessionMode, VkViewCommand } from '../../shared/vk-view'
+import type { VkAddTrackResult, VkSaveResult, VkSessionMode, VkViewCommand } from '../../shared/vk-view'
 import { AppearanceSettings } from '../features/appearance/AppearanceSettings'
 import { defaultTheme, readTheme, themeStorageKey, themeTokens } from '../features/appearance/theme'
 import styles from './shell.module.css'
@@ -38,11 +38,22 @@ const copy = {
   mixUnavailable: 'Микс недоступен',
   mixSettings: 'Настройки микса',
   mixSettingsUnavailable: 'Настройки недоступны',
+  mixDiagnostic: 'Код Микса',
   save: 'Сохранить трек',
   saving: 'Сохраняем…',
   saved: 'Трек сохранён',
+  savedWithoutArtwork: 'Трек сохранён. Обложка недоступна.',
+  savedWithIncompleteMetadata: 'Трек сохранён. Метаданные неполные.',
   saveUnavailable: 'Трек недоступен для сохранения',
   saveFailed: 'Не удалось сохранить трек',
+  addTrack: 'Добавить в мою музыку',
+  addingTrack: 'Добавляем…',
+  addTrackResult: {
+    added: 'Трек добавлен в мою музыку ВКонтакте',
+    'already-added': 'Трек уже есть в моей музыке ВКонтакте',
+    unconfirmed: 'ВКонтакте пока не подтвердил добавление трека',
+    unavailable: 'Добавление текущего трека недоступно',
+  },
   localPlayback: 'Локальный трек',
   localUnavailable: 'Файл недоступен.',
   fileSelectionFailed: 'Не удалось открыть выбранный файл.',
@@ -110,9 +121,11 @@ function App() {
   const [playbackError, setPlaybackError] = useState(false)
   const [sessionMode, setSessionMode] = useState<VkSessionMode>()
   const [mixPending, setMixPending] = useState(false)
-  const [unavailableMixCommand, setUnavailableMixCommand] = useState<VkMusicCommand>()
+  const [unavailableMix, setUnavailableMix] = useState<{ command: VkMusicCommand; failure: VkMixFailure }>()
   const [saving, setSaving] = useState(false)
   const [saveResult, setSaveResult] = useState<VkSaveResult>()
+  const [addingTrack, setAddingTrack] = useState(false)
+  const [addTrackResult, setAddTrackResult] = useState<VkAddTrackResult>()
   const [track, setTrack] = useState<LocalTrack | null>(null)
   const [trackPending, setTrackPending] = useState(true)
   const [trackUnavailable, setTrackUnavailable] = useState(false)
@@ -158,8 +171,10 @@ function App() {
   async function changeView(command: ViewAction) {
     const currentRequest = ++request.current
     setMixPending(false)
-    setUnavailableMixCommand(undefined)
+    setUnavailableMix(undefined)
     setSaveResult(undefined)
+    setAddingTrack(false)
+    setAddTrackResult(undefined)
     setPlaybackError(false)
     setPending(command)
     if (command === 'open') {
@@ -232,9 +247,11 @@ function App() {
     setMixPending(true)
     try {
       const result = await window.vkMusic.commandVkMusic(command)
-      if (request.current === viewRequest) setUnavailableMixCommand(result.dispatched ? undefined : command)
+      if (request.current === viewRequest) {
+        setUnavailableMix(result.dispatched ? undefined : { command, failure: result.failure ?? 'invalid-reply' })
+      }
     } catch {
-      if (request.current === viewRequest) setUnavailableMixCommand(command)
+      if (request.current === viewRequest) setUnavailableMix({ command, failure: 'ipc' })
     } finally {
       if (request.current === viewRequest) setMixPending(false)
     }
@@ -244,6 +261,7 @@ function App() {
     const viewRequest = request.current
     setSaving(true)
     setSaveResult(undefined)
+    setAddTrackResult(undefined)
     try {
       const result = await window.vkMusic.saveVkTrack()
       if (request.current === viewRequest) setSaveResult(result)
@@ -254,14 +272,31 @@ function App() {
     }
   }
 
+  async function addTrackToVk() {
+    const viewRequest = request.current
+    setAddingTrack(true)
+    setSaveResult(undefined)
+    setAddTrackResult(undefined)
+    try {
+      const result = await window.vkMusic.addVkTrack()
+      if (request.current === viewRequest) setAddTrackResult(result)
+    } catch {
+      if (request.current === viewRequest) setAddTrackResult('unavailable')
+    } finally {
+      if (request.current === viewRequest) setAddingTrack(false)
+    }
+  }
+
   const current = queue.current
   const playerName = current?.title ?? track?.name
   const playerUrl = current ? current.available ? trackAudioUrl(current.id) : null : trackUnavailable ? null : track?.url
   const [failedAudio, setFailedAudio] = useState<string>()
   const audioKey = `${playerUrl ?? ''}/${queue.playback.revision}`
 
-  const saveStatus = saveResult === 'saved' ? copy.saved : saveResult === 'unavailable' ? copy.saveUnavailable
-    : saveResult === 'failed' ? copy.saveFailed : ''
+  const saveStatus = saveResult === 'saved' ? copy.saved
+    : saveResult === 'saved-without-artwork' ? copy.savedWithoutArtwork
+    : saveResult === 'saved-with-incomplete-metadata' ? copy.savedWithIncompleteMetadata
+    : saveResult === 'unavailable' ? copy.saveUnavailable : saveResult === 'failed' ? copy.saveFailed : ''
 
   return (
     <>
@@ -289,19 +324,27 @@ function App() {
               disabled={pending !== null || mixPending}
               onClick={() => void (localBlocked ? changeMix('toggle-mix') : switchAudio('use-vk-audio'))}
             >
-              {!localBlocked ? copy.useVkAudio : unavailableMixCommand === 'toggle-mix' ? copy.mixUnavailable : copy.mix}
+              {!localBlocked ? copy.useVkAudio : unavailableMix?.command === 'toggle-mix' ? copy.mixUnavailable : copy.mix}
             </button>
             <button
               type="button"
               disabled={pending !== null || mixPending}
               onClick={() => void changeMix('open-mix-settings')}
             >
-              {unavailableMixCommand === 'open-mix-settings' ? copy.mixSettingsUnavailable : copy.mixSettings}
+              {unavailableMix?.command === 'open-mix-settings' ? copy.mixSettingsUnavailable : copy.mixSettings}
             </button>
-            <button type="button" disabled={!open || !localBlocked || pending !== null || saving} onClick={() => void saveTrack()}>
+            <button type="button" disabled={!open || !localBlocked || pending !== null || saving || addingTrack} onClick={() => void saveTrack()}>
               {saving ? copy.saving : copy.save}
             </button>
-            <span className={styles.saveStatus} role="status">{playbackError ? copy.closeError : saveStatus}</span>
+            <button type="button" disabled={!open || pending !== null || saving || addingTrack} onClick={() => void addTrackToVk()}>
+              {addingTrack ? copy.addingTrack : copy.addTrack}
+            </button>
+            <span className={styles.saveStatus} role="status">
+              {playbackError ? copy.closeError : addTrackResult ? copy.addTrackResult[addTrackResult] : saveStatus}
+            </span>
+            {unavailableMix && (
+              <span className={styles.saveStatus} role="status">{copy.mixDiagnostic} VKM-{unavailableMix.failure}</span>
+            )}
           </div>
         )}
       </header>
@@ -355,7 +398,7 @@ function App() {
         <footer className={styles.player} hidden={section === 'online' && visible} aria-label={copy.localPlayback}>
           <div className={styles.playerContent}>
             <p>{playerName}
-              {current && queue.queue ? ` (${queue.queue.index + 1}/${queue.queue.length})` : ''}
+              {current && queue.queue && queue.queue.index >= 0 ? ` (${queue.queue.index + 1}/${queue.queue.length})` : ''}
             </p>
             {current && queue.queue && (
               <div className={styles.queueControls}>

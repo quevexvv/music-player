@@ -11,6 +11,7 @@ export class LocalLibrary {
   readonly database: LibraryDatabase
   readonly artworkPath: string
   private readonly scans = new Map<string, AbortController>()
+  private readonly deleting = new Set<string>()
   private readonly failed = new Set<string>()
   private readonly watchers = new Map<string, FSWatcher>()
   private readonly pending = new Map<string, NodeJS.Timeout>()
@@ -69,6 +70,7 @@ export class LocalLibrary {
 
   private scan(id: string) {
     if (this.closed || this.scans.has(id)) return
+    if (this.deleting.has(id)) return this.schedule(id)
     if (this.scans.size) return this.schedule(id)
     const folder = this.database.folders().find((entry) => entry.id === id)
     if (!folder) return
@@ -114,7 +116,39 @@ export class LocalLibrary {
     return opened
   }
 
-  command(command: Exclude<LibraryCommand, { type: 'add-folder' }>) {
+  async trashTrack(trackId: string, confirm: (file: string) => Promise<boolean>, trash: (file: string) => Promise<void>) {
+    const original = this.database.location(trackId)
+    if (!original) throw new Error('Track is unavailable.')
+    const { path, root, folderId } = original
+    const opened = await openAudioFile(path, root)
+    if (!opened) {
+      this.schedule(folderId, 0)
+      throw new Error('Track is unavailable.')
+    }
+    const fingerprint = await opened.file.stat().finally(() => opened.file.close())
+    if (!await confirm(path) || this.closed) return
+
+    const current = this.database.location(trackId)
+    if (current?.path !== path || current.folderId !== folderId) throw new Error('Track changed.')
+    this.deleting.add(folderId)
+    this.cancel(folderId)
+    try {
+      const verified = await openAudioFile(path, root, fingerprint)
+      if (!verified) throw new Error('Track changed.')
+      await verified.file.close()
+      if (this.closed || this.database.location(trackId)?.folderId !== folderId) throw new Error('Track changed.')
+      await trash(path)
+      if (!this.closed) {
+        this.database.markUnavailable(trackId)
+        this.notify()
+      }
+    } finally {
+      this.deleting.delete(folderId)
+      this.schedule(folderId, 0)
+    }
+  }
+
+  command(command: Exclude<LibraryCommand, { type: 'add-folder' | 'trash-track' }>) {
     const database = this.database
     switch (command.type) {
       case 'state': return database.state(new Set(this.scans.keys()), this.failed)

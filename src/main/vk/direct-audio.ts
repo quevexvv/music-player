@@ -1,6 +1,9 @@
-export const audioCdnDomains = [
-  'okcdn.ru', 'userapi.com', 'vk.com', 'vk.ru', 'vkuseraudio.net', 'vkuseraudio.ru', 'vkuseraudio.com',
-] as const
+export const audioAssetDomains = ['okcdn.ru', 'userapi.com', 'vkuseraudio.net', 'vkuseraudio.ru', 'vkuseraudio.com'] as const
+export const audioCdnDomains = [...audioAssetDomains, 'vk.com', 'vk.ru'] as const
+
+export function matchesDomain(host: string, domains: readonly string[]): boolean {
+  return domains.some(domain => host === domain || host.endsWith(`.${domain}`))
+}
 
 export interface DirectTrack {
   url: URL
@@ -11,7 +14,7 @@ export function directAudioUrl(value: string): URL | null {
   if (value.length > 8192) return null
   const url = URL.parse(value)
   if (!url || url.protocol !== 'https:' || url.username || url.password || url.port ||
-    !audioCdnDomains.some(domain => url.hostname === domain || url.hostname.endsWith(`.${domain}`))) return null
+    !matchesDomain(url.hostname, audioCdnDomains)) return null
   url.hash = ''
   return url
 }

@@ -45,6 +45,7 @@ export type LibraryCommand =
   | { type: 'state' }
   | { type: 'add-folder' }
   | { type: 'queue' }
+  | { type: 'trash-track'; track: string }
   | { type: 'scan' | 'cancel-scan' | 'remove-folder'; id: string }
   | { type: 'page'; query: TrackQuery; offset: number }
   | { type: 'create-playlist'; name: string }

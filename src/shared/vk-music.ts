@@ -2,6 +2,7 @@ export const vkPageRequestChannel = 'vk-music:page-request'
 export const vkMusicCommands = ['inspect', 'toggle-mix', 'open-mix-settings'] as const
 export type VkMusicCommand = typeof vkMusicCommands[number]
 export const vkReadTrack = 'read-track'
+export const vkAddCurrentTrack = 'add-current-track'
 export const vkCaptureFailures = [
   'observer-missing', 'observer-error', 'no-player', 'multiple-players', 'seeking',
   'src-object', 'untracked-blob', 'mse-without-mp4', 'no-source-buffer',
@@ -11,13 +12,13 @@ export const vkCaptureFailures = [
 ] as const
 
 export interface VkPageRequest {
-  command: VkMusicCommand | typeof vkReadTrack
+  command: VkMusicCommand | typeof vkReadTrack | typeof vkAddCurrentTrack
   origin: string
   deadline: number
 }
 
 export interface VkMusicState {
-  mix: 'unavailable' | 'paused' | 'playing' | 'loading'
+  mix: 'unavailable' | 'paused' | 'playing' | 'loading' | 'ready'
   mixSettingsVisible: boolean
   collections: {
     forYou: boolean
@@ -27,7 +28,17 @@ export interface VkMusicState {
   }
 }
 
+export const vkMixPageFailures = [
+  'missing', 'marker-only', 'hidden', 'ambiguous', 'disabled', 'loading', 'tile-without-control', 'marker-family',
+] as const
+export type VkMixPageFailure = typeof vkMixPageFailures[number]
+export type VkMixFailure = VkMixPageFailure | 'no-view' | 'wrong-page' | 'no-reply' | 'invalid-reply' | 'ipc'
+
+export const vkMixControlKinds = ['settings', 'play', 'dismiss', 'filter', 'menu', 'other'] as const
+
 export interface VkMusicResult {
   state: VkMusicState
   dispatched: boolean
+  failure?: VkMixFailure
+  probe?: { scopes: number; controls: number; labelled: number; icons: number; kinds: typeof vkMixControlKinds[number][] }
 }

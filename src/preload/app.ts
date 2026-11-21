@@ -2,7 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron'
 import { appearanceChannel } from '../shared/appearance'
 import { libraryChangedChannel, libraryChannel } from '../shared/library'
 import { localTrackChannel } from '../shared/local-track'
-import { vkMusicChannel, vkSaveChannel, vkViewChannel } from '../shared/vk-view'
+import { vkAddTrackChannel, vkMusicChannel, vkSaveChannel, vkViewChannel } from '../shared/vk-view'
 import { stopLocalPlaybackChannel } from '../shared/app-bridge'
 import type { AppBridge } from '../shared/app-bridge'
 
@@ -37,6 +37,7 @@ const bridge: AppBridge = {
   commandLocalTrack: (command) => ipcRenderer.invoke(localTrackChannel, command),
   commandVkMusic: (command) => ipcRenderer.invoke(vkMusicChannel, command),
   saveVkTrack: () => ipcRenderer.invoke(vkSaveChannel),
+  addVkTrack: () => ipcRenderer.invoke(vkAddTrackChannel),
   commandVkView: (command) => ipcRenderer.invoke(vkViewChannel, command),
 }
 

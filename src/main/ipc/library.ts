@@ -1,4 +1,5 @@
-import { dialog, ipcMain } from 'electron'
+import { basename } from 'node:path'
+import { dialog, ipcMain, shell } from 'electron'
 import type { BrowserWindow } from 'electron'
 import { libraryChannel } from '../../shared/library'
 import type { LibraryCommand, TrackQuery } from '../../shared/library'
@@ -41,6 +42,7 @@ export function parseLibraryCommand(value: unknown): LibraryCommand {
     case 'page':
       if (typeof input.offset !== 'number' || !Number.isSafeInteger(input.offset) || input.offset < 0) break
       return { type: 'page', query: query(input.query), offset: input.offset }
+    case 'trash-track': return { type: input.type, track: id(input.track) }
     case 'create-playlist': return { type: input.type, name: name(input.name) }
     case 'rename-playlist': return { type: input.type, id: id(input.id), name: name(input.name) }
     case 'add-track': case 'remove-track': return { type: input.type, id: id(input.id), track: id(input.track) }
@@ -72,6 +74,22 @@ export function registerLibrary(window: BrowserWindow, rendererUrl: string, libr
     if (args.length !== 1) throw new Error('Invalid library command.')
     const command = parseLibraryCommand(args[0])
     try {
+      if (command.type === 'trash-track') {
+        if (choosing) return
+        choosing = true
+        try {
+          await library.trashTrack(command.track, async (path) => {
+            const result = await dialog.showMessageBox(window, {
+              type: 'warning', message: 'Переместить трек в корзину?',
+              detail: basename(path), buttons: ['Отмена', 'В корзину'], defaultId: 0, cancelId: 0,
+            })
+            return result.response === 1
+          }, (path) => shell.trashItem(path))
+        } finally {
+          choosing = false
+        }
+        return
+      }
       if (command.type !== 'add-folder') return library.command(command)
       if (choosing) return
       choosing = true

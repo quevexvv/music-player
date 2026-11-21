@@ -1,8 +1,11 @@
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { readDirectTrack } from '../../src/main/vk/direct-audio'
+import { isCompleteMp3, readDirectTrack } from '../../src/main/vk/direct-audio'
+import { parseBuffer, updateBuffer } from 'music-metadata'
 import { expect, it } from 'vitest'
+import { completeM4a, tagFragmentedM4a } from '../../src/main/vk/m4a'
+import { prepareTrackExport, trackFileStem } from '../../src/main/vk/track-metadata'
 import { mediaUrl } from '../../src/main/vk/dash'
 import type { MediaRequest } from '../../src/main/vk/dash'
 import { publishTrack, readSnapshot, resolveDirectTrack, resolveTrack } from '../../src/main/vk/save-track'
@@ -74,6 +77,9 @@ it('matches the active track, restores its header, and rejects incomplete media'
   expect(await resolveTrack(request, manifests, snapshot, signal)).toBeNull()
   expect(mediaUrl('https://media.okcdn.ru.evil.test/audio')).toBeNull()
   expect(mediaUrl('https://name@media.okcdn.ru/audio')).toBeNull()
+  expect(mediaUrl('https://media.vkuseraudio.ru/audio')?.hostname).toBe('media.vkuseraudio.ru')
+  expect(mediaUrl('https://media.vkuseraudio.ru.evil.test/audio')).toBeNull()
+  expect(mediaUrl('https://vk.ru/audio')).toBeNull()
 })
 
 it('publishes without replacing files and leaves no partial output on cancellation', async () => {
@@ -82,6 +88,7 @@ it('publishes without replacing files and leaves no partial output on cancellati
     await writeFile(join(folder, 'VK Music.m4a'), 'existing')
     await publishTrack(folder, Buffer.from('new recording'), new AbortController().signal)
     await expect(publishTrack(folder, Buffer.from('interrupted'), AbortSignal.abort())).rejects.toThrow()
+    await expect(publishTrack(folder, Buffer.from('outside'), new AbortController().signal, 'mp3', '../escape')).rejects.toThrow()
     expect((await readdir(folder)).sort()).toEqual(['VK Music (2).m4a', 'VK Music.m4a'])
     expect(await readFile(join(folder, 'VK Music.m4a'), 'utf8')).toBe('existing')
     expect(await readFile(join(folder, 'VK Music (2).m4a'), 'utf8')).toBe('new recording')
@@ -111,4 +118,89 @@ it('accepts a complete direct MP3 and rejects partial, mismatched and untrusted 
   expect(await resolveDirectTrack(async () => response(1, mp3.subarray(1)), track, track.url, signal)).toBeNull()
   expect(await resolveDirectTrack(request, { ...track, duration: 5 }, track.url, signal)).toBeNull()
   expect(await resolveDirectTrack(request, track, new URL('https://vkuseraudio.net.example.org/track'), signal)).toBeNull()
+})
+
+it('produces portable names without dropping Unicode from tags', () => {
+  expect(trackFileStem({ artist: 'А/Б', title: 'Тест: «Да?» /' })).toBe('А Б — Тест «Да »')
+  expect(trackFileStem({ title: 'CON.ext' })).toBe('_CON.ext')
+  expect(trackFileStem({ title: '.../???' })).toBe('VK Music')
+  expect(Buffer.byteLength(trackFileStem({ title: '🎵'.repeat(100) }))).toBe(180)
+})
+
+it.each([
+  { format: 'mp3' as const, file: 'direct-mp3.mp3', duration: 1.5 },
+  { format: 'm4a' as const, file: 'fragmented-aac.mp4', duration: 1.668 },
+])('writes actual $format title, artist and art without using the source playlist as an album', async ({ format, file, duration }) => {
+  const input = await readFile(new URL(`../fixtures/${file}`, import.meta.url))
+  const album = 'Оригинальный альбом'
+  const audio = format === 'mp3'
+    ? Buffer.from(await updateBuffer(input, { album }, { padding: 0 }))
+    : tagFragmentedM4a(input, { album }, null)
+  const cover = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jM1YAAAAASUVORK5CYII=', 'base64')
+  const capture = {
+    metadata: {
+      title: 'Сигнал: вечер', artist: 'А/Б', album: 'Проверка',
+      artwork: ['http://media.userapi.com/cover', 'https://media.userapi.com.evil.test/cover', 'https://media.userapi.com/ok.png'],
+    },
+  }
+  const requested: string[] = []
+  const result = await prepareTrackExport(audio, format, capture, async (url, options) => {
+    requested.push(url)
+    expect(options).toMatchObject({ credentials: 'omit', redirect: 'error' })
+    return new Response(new Uint8Array(cover), { headers: { 'content-type': 'image/png' } })
+  }, new AbortController().signal)
+  expect(requested).toEqual(['https://media.userapi.com/ok.png'])
+  expect(result.stem).toBe('А Б — Сигнал вечер')
+  expect(result.incomplete).toBe(false)
+  const raw = await parseBuffer(result.audio)
+  expect(raw.common).toMatchObject({ title: 'Сигнал: вечер', artist: 'А/Б', album })
+  expect(Buffer.from(raw.common.picture![0].data)).toEqual(cover)
+
+  if (format === 'mp3') {
+    expect(isCompleteMp3(result.audio, duration)).toBe(true)
+  } else {
+    expect(completeM4a(result.audio, duration)).toEqual(result.audio)
+    expect(raw.format.duration).toBeGreaterThan(1.5)
+  }
+  const fallback = await prepareTrackExport(result.audio, format, undefined, async () => {
+    throw new Error('No cover request expected.')
+  }, new AbortController().signal)
+  expect(fallback.stem).toBe(result.stem)
+  expect(fallback.audio).toBe(result.audio)
+  expect(fallback.incomplete).toBe(false)
+  const rawFallback = await prepareTrackExport(audio, format, undefined, async () => {
+    throw new Error('No cover request expected.')
+  }, new AbortController().signal)
+  expect(rawFallback).toEqual({ audio, stem: 'VK Music', incomplete: true, artwork: false })
+})
+
+it('accepts a shared MSE duration only when one complete representation contains all fingerprints', async () => {
+  const audio = await readFile(new URL('../fixtures/fragmented-aac.mp4', import.meta.url))
+  const samples: { bytes: number[]; header: number }[] = []
+  for (let offset = 0; offset < audio.length && samples.length < 4;) {
+    const length = audio.readUInt32BE(offset)
+    if (audio.toString('ascii', offset + 4, offset + 8) === 'mdat' && length >= 136) {
+      samples.push({ bytes: [...audio.subarray(offset + 8, offset + 72)], header: -1 },
+        { bytes: [...audio.subarray(offset + 72, offset + 136)], header: -1 })
+    }
+    offset += length
+  }
+  const snapshot = readSnapshot({ samples, headers: [], duration: 20 })!
+  const address = 'https://media.vkuseraudio.ru/active.mpd'
+  const manifest = '<MPD type="static" mediaPresentationDuration="PT1.668S"><BaseURL>active.mp4</BaseURL><SegmentBase/></MPD>'
+  const request: MediaRequest = async (url, options) => {
+    if (url === address) return new Response(manifest, { headers: { 'content-type': 'application/dash+xml' } })
+    expect(options.headers).toMatchObject({ Range: 'bytes=0-' })
+    return new Response(new Uint8Array(audio), {
+      status: 206,
+      headers: { 'content-type': 'application/octet-stream', 'content-length': String(audio.length),
+        'content-range': `bytes 0-${audio.length - 1}/${audio.length}` },
+    })
+  }
+  expect(await resolveTrack(request, [address], snapshot, new AbortController().signal)).toEqual(audio)
+  const partial = await resolveTrack(async (url, options) => url === address ? request(url, options) :
+    new Response(new Uint8Array(audio.subarray(0, 128)), { status: 206, headers: {
+      'content-type': 'video/mp4', 'content-length': '128', 'content-range': `bytes 0-127/${audio.length}`,
+    } }), [address], snapshot, new AbortController().signal)
+  expect(partial).toBeNull()
 })

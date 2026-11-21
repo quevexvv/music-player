@@ -77,9 +77,10 @@ async function readMetadata(
   }
 }
 
-function artworkExtension(data: Buffer): 'png' | 'jpg' | undefined {
+function artworkExtension(data: Buffer): 'png' | 'jpg' | 'webp' | undefined {
   if (data.subarray(0, 8).equals(pngSignature)) return 'png'
   if (data[0] === 255 && data[1] === 216 && data[2] === 255) return 'jpg'
+  if (data.toString('ascii', 0, 4) === 'RIFF' && data.toString('ascii', 8, 12) === 'WEBP') return 'webp'
 }
 
 async function cacheArtwork(directory: string, picture?: IPicture): Promise<string | null> {

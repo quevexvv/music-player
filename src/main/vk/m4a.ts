@@ -1,13 +1,15 @@
 interface Box {
   type: string
   data: Buffer
+  raw: Buffer
 }
 
 function* boxes(data: Buffer): Generator<Box> {
   for (let offset = 0; offset < data.length;) {
     const length = data.readUInt32BE(offset)
     if (length < 8 || length > data.length - offset) throw new Error('Unsupported MP4 box.')
-    yield { type: data.toString('ascii', offset + 4, offset + 8), data: data.subarray(offset + 8, offset + length) }
+    const raw = data.subarray(offset, offset + length)
+    yield { type: raw.toString('latin1', 4, 8), data: raw.subarray(8), raw }
     offset += length
   }
 }
@@ -103,4 +105,80 @@ export function completeM4a(data: Buffer, expectedSeconds: number, initializatio
   } catch {
     return null
   }
+}
+
+function makeBox(type: string, data: Buffer): Buffer {
+  const header = Buffer.alloc(8)
+  header.writeUInt32BE(8 + data.length)
+  header.write(type, 4, 4, 'latin1')
+  return Buffer.concat([header, data])
+}
+
+function replaceBox(parent: Buffer, type: string, update: (data?: Buffer) => Buffer): Buffer {
+  const result: Buffer[] = []
+  let replaced = false
+  for (const box of boxes(parent)) {
+    if (result.length >= 16_384) throw new Error('Too many MP4 boxes.')
+    if (box.type === type) {
+      if (replaced) throw new Error('Ambiguous MP4 metadata.')
+      result.push(makeBox(type, update(box.data)))
+      replaced = true
+    } else {
+      result.push(box.raw)
+    }
+  }
+  if (!replaced) result.push(makeBox(type, update()))
+  return Buffer.concat(result)
+}
+
+function metadataItem(data: Buffer, type: number): Buffer {
+  const header = Buffer.alloc(8)
+  header.writeUInt32BE(type)
+  return makeBox('data', Buffer.concat([header, data]))
+}
+
+export function tagFragmentedM4a(
+  audio: Buffer, tags: { title?: string; artist?: string; album?: string },
+  artwork: { format: 'image/jpeg' | 'image/png'; data: Buffer } | null,
+): Buffer {
+  const entries = new Map<string, Buffer>()
+  if (tags.title) entries.set('©nam', metadataItem(Buffer.from(tags.title), 1))
+  if (tags.artist) entries.set('©ART', metadataItem(Buffer.from(tags.artist), 1))
+  if (tags.album) entries.set('©alb', metadataItem(Buffer.from(tags.album), 1))
+  if (artwork) entries.set('covr', metadataItem(artwork.data, artwork.format === 'image/jpeg' ? 13 : 14))
+
+  const editMeta = (meta?: Buffer) => {
+    const handler = Buffer.alloc(25)
+    handler.write('mdir', 8)
+    handler.write('appl', 12)
+    if (meta && (meta.length < 4 || meta.readUInt32BE(0) !== 0)) throw new Error('Unsupported MP4 metadata.')
+    let children = meta?.subarray(4) ?? makeBox('hdlr', handler)
+    children = replaceBox(children, 'ilst', (list) => {
+      const items: Buffer[] = []
+      for (const item of boxes(list ?? Buffer.alloc(0))) {
+        if (items.length >= 16_384) throw new Error('Too many MP4 metadata items.')
+        if (!entries.has(item.type)) items.push(item.raw)
+      }
+      for (const [type, value] of entries) items.push(makeBox(type, value))
+      return Buffer.concat(items)
+    })
+    return Buffer.concat([Buffer.alloc(4), children])
+  }
+
+  const output: Buffer[] = []
+  let movie = false
+  for (const box of boxes(audio)) {
+    if (output.length >= 16_384) throw new Error('Too many MP4 boxes.')
+    if (box.type === 'moov') {
+      const directMeta = [...boxes(box.data)].some(item => item.type === 'meta')
+      const updated = directMeta ? replaceBox(box.data, 'meta', editMeta)
+        : replaceBox(box.data, 'udta', (udta = Buffer.alloc(0)) => replaceBox(udta, 'meta', editMeta))
+      output.push(makeBox('moov', updated))
+      movie = true
+    } else if (box.type !== 'mfra' && (movie || box.type !== 'sidx')) {
+      // Keep relative fragment offsets. Absolute mfra entries and any pre-moov index would be stale.
+      output.push(box.raw)
+    }
+  }
+  return Buffer.concat(output)
 }

@@ -25,12 +25,15 @@ export function registerLocalAudio(session: Session, tracks: LocalTrackRegistrat
     if (request.method !== 'GET' || url.host !== 'library' || url.username || url.password ||
       url.search || url.hash) return new Response(null, { status: 404 })
 
-    const artwork = /^\/artwork\/([0-9a-f]{64}\.(png|jpg))$/.exec(url.pathname)
+    const artwork = /^\/artwork\/([0-9a-f]{64}\.(png|jpg|webp))$/.exec(url.pathname)
     if (artwork) {
       const bytes = await readFile(join(library.artworkPath, artwork[1])).catch(() => null)
       if (!bytes) return new Response(null, { status: 404 })
       return new Response(new Uint8Array(bytes), {
-        headers: { 'content-type': artwork[2] === 'png' ? 'image/png' : 'image/jpeg', 'x-content-type-options': 'nosniff' },
+        headers: {
+          'content-type': artwork[2] === 'jpg' ? 'image/jpeg' : `image/${artwork[2]}`,
+          'x-content-type-options': 'nosniff',
+        },
       })
     }
 

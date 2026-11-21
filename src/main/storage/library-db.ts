@@ -44,7 +44,7 @@ function trackView(row: TrackRecord): LibraryTrack {
 }
 
 const trackColumns = 't.id, t.title, t.artist, t.album, t.duration, t.artwork, t.available'
-const allTracks = 'WHERE (t.folder_id IS NOT NULL OR pt.track_id IS NOT NULL)'
+const allTracks = 'WHERE t.folder_id IS NOT NULL AND t.available = 1'
 const trackFilters = "AND instr(t.search_text, ?) > 0 AND (? = '' OR instr(t.album_key, ?) > 0)"
 const trackOrder = 'ORDER BY pt.position, t.search_text, t.id'
 
@@ -138,14 +138,34 @@ export class LibraryDatabase {
       for (const { id, available } of existing.values()) {
         if (available) markMissing.run(id)
       }
+      const current = this.db.prepare('SELECT track_id FROM queue_state').get()?.track_id
+      if (!unavailable && typeof current === 'string' && [...existing.values()].some(({ id }) => id === current)) {
+        this.replaceMissingTrack(current)
+      }
     })
   }
 
-  location(id: string): { path: string; root: string } | undefined {
+  location(id: string): { path: string; root: string; folderId: string } | undefined {
     return this.db.prepare(`
-      SELECT t.path AS path, f.path AS root FROM tracks t JOIN folders f ON f.id = t.folder_id
+      SELECT t.path AS path, f.path AS root, f.id AS folderId FROM tracks t JOIN folders f ON f.id = t.folder_id
       WHERE t.id = ? AND t.available = 1
-    `).get(id) as { path: string; root: string } | undefined
+    `).get(id) as { path: string; root: string; folderId: string } | undefined
+  }
+
+  markUnavailable(id: string) {
+    this.transaction(() => {
+      this.db.prepare('UPDATE tracks SET available = 0 WHERE id = ?').run(id)
+      this.replaceMissingTrack(id)
+    })
+  }
+
+  private replaceMissingTrack(id: string) {
+    const replacement = this.db.prepare(`
+      SELECT q.track_id FROM queue_tracks q JOIN tracks t ON t.id = q.track_id
+      WHERE t.available = 1
+      ORDER BY q.position <= (SELECT position FROM queue_tracks WHERE track_id = ?), q.position LIMIT 1
+    `).get(id)?.track_id
+    this.db.prepare('UPDATE queue_state SET track_id = ?, seconds = 0 WHERE track_id = ?').run(replacement ?? null, id)
   }
 
   private querySource({ playlist, search, album }: TrackQuery) {
@@ -193,7 +213,9 @@ export class LibraryDatabase {
     const direction = delta === -1 ? '<' : '>'
     const order = delta === -1 ? 'DESC' : 'ASC'
     const other = this.db.prepare(`SELECT track_id, position FROM playlist_tracks
-      WHERE playlist_id = ? AND position ${direction} ? ORDER BY position ${order} LIMIT 1`).get(id, position)
+      WHERE playlist_id = ? AND position ${direction} ?
+      AND track_id IN (SELECT id FROM tracks WHERE available = 1)
+      ORDER BY position ${order} LIMIT 1`).get(id, position)
     if (!other) return
     this.transaction(() => {
       const move = this.db.prepare('UPDATE playlist_tracks SET position = ? WHERE playlist_id = ? AND track_id = ?')
@@ -205,16 +227,19 @@ export class LibraryDatabase {
   queue(): LocalQueue {
     const state = this.db.prepare(`
       SELECT ${trackColumns}, s.seconds, s.active, s.shuffle, s.repeat, q.position,
-        (SELECT count(*) FROM queue_tracks) AS length
+        (SELECT count(*) FROM queue_tracks entries JOIN tracks item ON item.id = entries.track_id
+          WHERE item.available = 1) AS length,
+        (SELECT count(*) FROM queue_tracks entries JOIN tracks item ON item.id = entries.track_id
+          WHERE item.available = 1 AND entries.position < q.position) AS prior
       FROM queue_state s LEFT JOIN tracks t ON t.id = s.track_id LEFT JOIN queue_tracks q ON q.track_id = t.id
-    `).get() as unknown as TrackRecord & { seconds: number; active: number; shuffle: number; repeat: RepeatMode; position: number | null; length: number }
+    `).get() as unknown as TrackRecord & { seconds: number; active: number; shuffle: number; repeat: RepeatMode; position: number | null; length: number; prior: number }
     const following = state.position === null ? [] : this.db.prepare(`
       SELECT ${trackColumns} FROM queue_tracks q JOIN tracks t ON t.id = q.track_id
-      WHERE q.position > ? ORDER BY q.position LIMIT 5
+      WHERE q.position > ? AND t.available = 1 ORDER BY q.position LIMIT 5
     `).all(state.position) as unknown as TrackRecord[]
     return {
       track: state.id ? trackView(state) : null, following: following.map(trackView), position: state.seconds,
-      active: Boolean(state.active), shuffle: Boolean(state.shuffle), repeat: state.repeat, index: state.position ?? -1, length: state.length,
+      active: Boolean(state.active), shuffle: Boolean(state.shuffle), repeat: state.repeat, index: state.position === null || !state.available ? -1 : state.prior, length: state.length,
     }
   }
 
@@ -227,7 +252,7 @@ export class LibraryDatabase {
 
   play(track: string, query: TrackQuery): LocalQueue {
     const { from, args } = this.querySource(query)
-    const ids = this.db.prepare(`SELECT t.id ${from} AND t.available = 1 ${trackOrder}`).all(...args)
+    const ids = this.db.prepare(`SELECT t.id ${from} ${trackOrder}`).all(...args)
       .map(({ id }) => id as string)
     if (!ids.includes(track)) throw new Error('Track unavailable.')
     this.transaction(() => {

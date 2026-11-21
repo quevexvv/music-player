@@ -8,7 +8,7 @@ import { mkdir, readFile, realpath, rename, unlink, writeFile } from 'node:fs/pr
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { setTimeout } from 'node:timers/promises'
-import { app, dialog } from 'electron'
+import { app, dialog, shell } from 'electron'
 
 const query = { search: '', album: '', playlist: '' }
 const cover = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jM1YAAAAASUVORK5CYII=', 'base64')
@@ -83,15 +83,28 @@ async function checkLargeIndex(window, root, screenshots) {
         input.dispatchEvent(new Event('input', { bubbles: true }))
       })
       const pages = () => [...document.querySelectorAll('main button')].some(
-        button => button.textContent === 'Следующая страница')
+        button => button.textContent.trim() === 'Показать ещё')
       const first = await measure('Композиция', pages)
       const rows = document.querySelectorAll('main li button strong').length
+      const firstTrack = document.querySelector('main li button strong')
+      Array.from(document.querySelectorAll('main button')).find(button => button.textContent.trim() === 'Показать ещё').click()
+      await new Promise(resolve => {
+        const observer = new MutationObserver(() => {
+          if (document.querySelectorAll('main li button strong').length === 120) {
+            observer.disconnect()
+            resolve()
+          }
+        })
+        observer.observe(document.querySelector('main'), { subtree: true, childList: true })
+      })
+      const appended = document.querySelector('main li button strong') === firstTrack
       const search = await measure('Композиция 06499', () => !pages() &&
         document.querySelector('main li button strong')?.textContent === 'Композиция 06499')
-      return { first, search, rows }
+      return { first, search, rows, appended }
     })()
   `)
   assert.equal(measured.rows, 60)
+  assert.equal(measured.appended, true)
   console.log('Library UI with 10,000 synthetic tracks:', JSON.stringify(measured))
   await capture(window, screenshots, '06-large-index-search')
 }
@@ -176,10 +189,11 @@ export async function checkLibrary(window) {
   assert.equal(await run('document.querySelector("audio").paused'), true)
   assert.equal((await command('queue')).repeat, 'all')
   await unlink(missing)
-  await until(async () => (await snapshot()).tracks.find(({ id }) => id === plain.id)?.available === false)
-  assert.equal((await command('page', { query: { ...query, playlist }, offset: 0 })).total, 2)
-  await until(() => run('document.querySelector("main").textContent.includes("Файл недоступен")'))
-  await capture(window, screenshots, '04-unavailable')
+  await until(async () => (await snapshot()).tracks.every(({ id }) => id !== plain.id))
+  assert.equal((await command('page', { query: { ...query, playlist }, offset: 0 })).total, 1)
+  await until(() => run('!document.querySelector("main").textContent.includes("Без тегов")'))
+  assert.equal(await run('document.querySelector("main li button strong").parentElement.textContent.includes("Тестовый альбом")'), false)
+  await capture(window, screenshots, '04-after-removal')
   if (screenshots) {
     window.webContents.enableDeviceEmulation({
       screenPosition: 'desktop', viewSize: { width: 560, height: 680 }, deviceScaleFactor: 1, scale: 1,
@@ -198,6 +212,37 @@ export async function checkLibrary(window) {
   await rename(root + '-offline', root)
   await command('scan', { id: folder })
   await until(async () => (await snapshot()).tracks.find(({ id }) => id === known.id)?.available === true)
+  const moveToTrash = shell.trashItem
+  const confirmTrash = dialog.showMessageBox
+  const recycled = join(app.getPath('userData'), 'recycled.mp3')
+  let confirm = false
+  let moves = 0
+  shell.trashItem = async (path) => {
+    moves++
+    assert.equal(path, await realpath(located))
+    await rename(path, recycled)
+  }
+  dialog.showMessageBox = async (_window, options) => {
+    assert.equal(options.defaultId, 0)
+    assert.equal(options.detail, 'Сигнал.mp3')
+    return { response: confirm ? 1 : 0 }
+  }
+  try {
+    await command('trash-track', { track: known.id })
+    assert.equal(moves, 0)
+    assert.deepEqual(await readFile(located), tagged)
+    confirm = true
+    await run(`document.querySelector('main button[aria-label="Удалить: Вечерний сигнал"]').click()`)
+    await until(async () => (await snapshot()).total === 0)
+    assert.equal(moves, 1)
+    assert.equal((await command('queue')).track, null)
+    assert.deepEqual(await readFile(recycled), tagged)
+  } finally {
+    dialog.showMessageBox = confirmTrash
+    shell.trashItem = moveToTrash
+  }
+  await rename(recycled, located)
+  await until(async () => (await snapshot()).tracks.some(({ id }) => id === known.id))
   if (screenshots) await checkLargeIndex(window, await realpath(root), screenshots)
   await command('remove-folder', { id: folder })
   assert.equal((await snapshot()).total, 0)
