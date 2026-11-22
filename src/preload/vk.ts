@@ -2,7 +2,7 @@ import { ipcRenderer } from 'electron'
 import { vkAddCurrentTrack, vkMusicCommands, vkPageRequestChannel, vkReadTrack, vkReadTrackMembership, vkRemoveCurrentTrack } from '../shared/vk-music'
 import type { VkPageRequest } from '../shared/vk-music'
 import { changeCurrentVkTrack, readCurrentVkTrackMembership } from './vk-add-track'
-import { readVkMusicDocument } from './vk-music-document'
+import { handleVkMixCommand } from './vk-music-document'
 import { observeVkSource, readVkSource } from './vk-source'
 
 const vkOrigins = ['https://vk.ru', 'https://vk.com']
@@ -31,7 +31,9 @@ function listenForRequests(): void {
           port.postMessage(await changeCurrentVkTrack(document, request.deadline, request.trackKey))
         }
       }
-      else if (vkMusicCommands.includes(request.command)) port.postMessage(readVkMusicDocument(document, request.command))
+      else if (vkMusicCommands.includes(request.command)) {
+        port.postMessage(await handleVkMixCommand(document, request.command, request.url, request.deadline))
+      }
     } catch {
       // A changed or closed VK document may no longer be able to reply.
     } finally {

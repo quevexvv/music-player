@@ -178,8 +178,9 @@ export async function checkPlayback(window, sample) {
       },
     })
     return new globalThis.Response(
-      `<audio loop src="data:audio/wav;base64,${tone}"></audio><img src="/slow.png">`,
-      { headers: { 'content-type': 'text/html' } },
+      `<audio loop src="data:audio/wav;base64,${tone}"></audio><img src="/slow.png">
+      <button aria-label="Слушать VK Микс"></button><button aria-label="Настройки микса"></button>`,
+      { headers: { 'content-type': 'text/html; charset=utf-8' } },
     )
   })
   const local = window.webContents
@@ -209,14 +210,21 @@ export async function checkPlayback(window, sample) {
   await run('document.querySelector("main section:not([hidden]) button").click()')
   try {
     await waitUntil(() => run(`
-      ["VK Микс", "Настройки микса", "Сохранить трек"].every(label =>
-        Array.from(document.querySelectorAll("header button")).some(button => button.textContent === label && !button.disabled))
+      Array.from(document.querySelectorAll("header button")).some(button => button.textContent === "Сохранить трек" && !button.disabled)
     `))
     const loading = webContents.getAllWebContents().find(contents => contents !== local)
     assert.ok(loading?.isLoading())
   } finally {
     finishImage(new globalThis.Response(null, { status: 404 }))
   }
+  await waitUntil(() => run(`
+    ["Запустить Микс", "Настройки микса"].every(label =>
+      Array.from(document.querySelectorAll("header button")).some(button => button.textContent === label && !button.disabled))
+  `)).catch(async error => {
+    const controls = await run('Array.from(document.querySelectorAll("header button"), button => [button.textContent, button.disabled])')
+    const mix = await run('window.vkMusic.commandVkMusic("inspect")')
+    throw new Error(`Mix controls were not ready: ${JSON.stringify({ controls, mix })}`, { cause: error })
+  })
   assert.equal(await run('window.testAudio.paused && !window.testAudio.getAttribute("src")'), true)
   assert.equal(local.isAudioMuted(), true)
 

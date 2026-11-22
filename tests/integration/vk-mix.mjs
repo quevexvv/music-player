@@ -67,7 +67,9 @@ export async function checkVkLifecycle(window) {
     })
     await setTimeout(1100)
     assert.deepEqual(await snapshots(), [])
-    assert.equal((await run('window.vkMusic.commandVkMusic("toggle-mix")')).dispatched, true)
+    const toggle = await run('window.vkMusic.commandVkMusic("toggle-mix")')
+    assert.equal(toggle.dispatched, true)
+    assert.equal(toggle.failure, 'not-confirmed')
     assert.equal(await contents.executeJavaScript('document.documentElement.dataset.clicks'), '1')
 
     await contents.loadURL(`${url}?fixture=reload`)
@@ -115,7 +117,9 @@ export async function checkVkMix(contents) {
   assert.equal((await command(contents, 'inspect')).state.mix, 'playing')
   assert.equal((await command(contents, 'toggle-mix')).dispatched, true)
   assert.equal((await command(contents, 'inspect')).state.mix, 'paused')
-  assert.equal((await command(contents, 'open-mix-settings')).dispatched, true)
+  const unconfirmed = await command(contents, 'open-mix-settings')
+  assert.equal(unconfirmed.dispatched, true)
+  assert.equal(unconfirmed.failure, 'not-confirmed')
   assert.deepEqual(await contents.executeJavaScript(
     "['regular', 'hidden', 'settings'].map(id => document.getElementById(id).dataset.clicked ?? null)",
   ), [null, null, 'true'])
@@ -132,6 +136,10 @@ export async function checkVkMix(contents) {
         </div>
         <button id="tile-settings" aria-label="Настроить рекомендации"><svg width="18" height="18"></svg></button>
       </article>
+      <div id="initial-mix-settings" hidden>
+        <button data-testid="MusicMixSettings_Option">Грустно</button>
+        <button data-testid="MusicMixSettings_SaveOptionsAction">Применить</button>
+      </div>
     \`
     document.getElementById('mix').addEventListener('click', (event) => {
       const control = event.currentTarget
@@ -144,14 +152,21 @@ export async function checkVkMix(contents) {
         event.currentTarget.dataset.clicked = 'true'
       })
     }
+    document.getElementById('tile-settings').addEventListener('click', () => {
+      setTimeout(() => { document.getElementById('initial-mix-settings').hidden = false }, 50)
+    }, { once: true })
   `)
   assert.equal((await command(contents, 'toggle-mix')).dispatched, true)
   assert.equal((await command(contents, 'inspect')).state.mix, 'playing')
   assert.equal((await command(contents, 'toggle-mix')).dispatched, true)
   assert.equal((await command(contents, 'inspect')).state.mix, 'paused')
   assert.equal(await contents.executeJavaScript("document.getElementById('regular').dataset.clicked ?? null"), null)
-  assert.equal((await command(contents, 'open-mix-settings')).dispatched, true)
+  const opened = await command(contents, 'open-mix-settings')
+  assert.equal(opened.failure, undefined)
+  assert.equal(opened.state.mixSettingsOpen, true)
   assert.equal(await contents.executeJavaScript("document.getElementById('tile-settings').dataset.clicked"), 'true')
+  assert.equal((await command(contents, 'open-mix-settings')).dispatched, false)
+  await contents.executeJavaScript("document.getElementById('initial-mix-settings').remove()")
   await contents.executeJavaScript("document.getElementById('mix').remove()")
   const unavailable = await command(contents, 'toggle-mix')
   assert.equal(unavailable.failure, 'tile-without-control')
@@ -164,12 +179,22 @@ export async function checkVkMix(contents) {
     tile.prepend(play)
     const settings = document.getElementById('tile-settings')
     const panel = document.createElement('div')
-    panel.innerHTML = '<button id="apply-mix">Применить</button>'
+    panel.innerHTML = '<button id="apply-mix" data-testid="MusicMixSettings_SaveOptionsAction">Применить</button>' +
+      '<button id="mix-option" data-testid="MusicMixSettings_Option" data-testactive="false">Грустно</button>' +
+      '<button id="cancel-mix">Отменить</button>'
     panel.hidden = true
     document.body.append(panel)
     const open = () => { panel.hidden = false }
     settings.addEventListener('click', open)
+    let saved = false
+    const option = panel.querySelector('#mix-option')
+    option.onclick = () => { option.dataset.testactive = String(option.dataset.testactive !== 'true') }
+    panel.querySelector('#cancel-mix').onclick = () => {
+      option.dataset.testactive = String(saved)
+      panel.hidden = true
+    }
     panel.firstElementChild.addEventListener('click', () => {
+      saved = option.dataset.testactive === 'true'
       panel.hidden = true
       const obsoleteDescription = tile.querySelector('p')
       document.body.append(obsoleteDescription)
@@ -187,7 +212,7 @@ export async function checkVkMix(contents) {
   `)
   assert.equal((await command(contents, 'open-mix-settings')).dispatched, true)
   assert.equal(await contents.executeJavaScript('!document.getElementById("apply-mix").parentElement.hidden'), true)
-  await contents.executeJavaScript('document.getElementById("apply-mix").click()')
+  await contents.executeJavaScript('document.getElementById("mix-option").click(); document.getElementById("apply-mix").click()')
   for (const label of ['Грустно', 'Музыка на русском', 'Something new']) {
     await contents.executeJavaScript(`
       document.getElementById('configured-mix').textContent = ${JSON.stringify(label)}
@@ -195,6 +220,8 @@ export async function checkVkMix(contents) {
     `)
     assert.equal((await command(contents, 'open-mix-settings')).dispatched, true, label)
     assert.equal(await contents.executeJavaScript('!document.getElementById("apply-mix").parentElement.hidden'), true)
+    assert.equal(await contents.executeJavaScript('document.getElementById("mix-option").dataset.testactive'), 'true')
+    await contents.executeJavaScript('document.getElementById("mix-option").click(); document.getElementById("cancel-mix").click()')
     assert.equal(await contents.executeJavaScript('Boolean(document.querySelector("[data-cleared]"))'), false)
   }
 }

@@ -10,7 +10,7 @@ import type { VkAddTrackResult, VkSaveResult, VkSessionMode, VkSessionNotice, Vk
 import { decodeWebp } from './artwork'
 import { mediaUrl } from './dash'
 import { audioCdnDomains, directAudioUrl, readDirectTrack } from './direct-audio'
-import { commandVkMusic, requestVkPage } from './music'
+import { commandVkMusic, requestVkPage, unavailableMusic } from './music'
 import { isAllowedVkNavigation, isVkMusicPage, vkMusicUrl } from './navigation'
 import type { TrackResolutionStats } from './save-track'
 import { publishTrack, readSnapshot, resolveDirectTrack, resolveTrack } from './save-track'
@@ -49,6 +49,7 @@ export class VkView {
   private musicPage = new AbortController()
   private musicPoll?: ReturnType<typeof setTimeout>
   private lastMusic = ''
+  private mixCommand?: Promise<VkMusicResult>
 
   constructor(private readonly window: BrowserWindow) {
     this.window.on('resize', () => this.resize())
@@ -185,7 +186,18 @@ export class VkView {
   }
 
   async music(command: VkMusicCommand): Promise<VkMusicResult> {
-    const result = await commandVkMusic(this.view?.webContents, command, this.musicPage.signal)
+    const contents = this.view?.webContents
+    if (command === 'inspect') return commandVkMusic(contents, command, this.musicPage.signal)
+    if (!this.visible) return { ...unavailableMusic, failure: 'no-view' }
+    if (command === 'toggle-mix' && !this.playbackEnabled) return { ...unavailableMusic, failure: 'audio-inactive' }
+    if (this.mixCommand) return { ...unavailableMusic, failure: 'loading' }
+    const signal = this.musicPage.signal
+    const pending = commandVkMusic(contents, command, signal)
+    this.mixCommand = pending
+    const result = await pending.finally(() => {
+      if (this.mixCommand === pending) this.mixCommand = undefined
+    })
+    if (!signal.aborted && command === 'open-mix-settings' && result.state.mixSettingsOpen) contents?.focus()
     if (this.diagnoseMedia && result.failure && result.probe) {
       const { scopes, controls, labelled, icons, kinds } = result.probe
       const line = `[VK mix] command=${command} failure=${result.failure} scopes=${scopes} controls=${controls} labelled=${labelled} icons=${icons} kinds=${kinds.join(',') || 'none'}`
@@ -208,6 +220,7 @@ export class VkView {
   private stopMusicObservation(): void {
     this.musicPage.abort()
     this.musicPage = new AbortController()
+    this.mixCommand = undefined
     clearTimeout(this.musicPoll)
     this.publishMusic(undefined)
   }

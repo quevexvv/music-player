@@ -5,7 +5,7 @@ import { trackAudioUrl } from '../../shared/library'
 import { LibraryPage } from '../pages/library/LibraryPage'
 import { useLocalQueue } from '../pages/library/useLocalQueue'
 import type { LocalTrack } from '../../shared/local-track'
-import type { VkMixFailure, VkMusicCommand } from '../../shared/vk-music'
+import type { VkMixFailure, VkMusicCommand, VkMusicResult } from '../../shared/vk-music'
 import type { AppBridge } from '../../shared/app-bridge'
 import type { VkAddTrackResult, VkSaveResult, VkSessionMode, VkTrackMembership, VkViewCommand } from '../../shared/vk-view'
 import { AppearanceSettings } from '../features/appearance/AppearanceSettings'
@@ -34,10 +34,15 @@ const copy = {
   close: 'Закрыть VK Музыку',
   logout: 'Выйти из VK',
   mix: 'VK Микс',
-  mixAction: 'Запустить или приостановить VK Микс',
+  mixPlay: 'Запустить Микс',
+  mixPause: 'Приостановить Микс',
+  mixWaiting: 'Подтверждаем воспроизведение…',
   mixUnavailable: 'Микс недоступен',
   mixSettings: 'Настройки микса',
+  mixSettingsWaiting: 'Открываем настройки…',
   mixSettingsUnavailable: 'Настройки недоступны',
+  mixUnconfirmed: 'VK не подтвердил действие. Проверьте плеер на странице.',
+  mixSettingsUnconfirmed: 'VK не подтвердил открытие настроек. Проверьте панель на странице.',
   mixDiagnostic: 'Код Микса',
   save: 'Сохранить трек',
   saving: 'Сохраняем…',
@@ -123,7 +128,8 @@ function App() {
   const [error, setError] = useState('')
   const [playbackError, setPlaybackError] = useState(false)
   const [sessionMode, setSessionMode] = useState<VkSessionMode>()
-  const [mixPending, setMixPending] = useState(false)
+  const [vkMusic, setVkMusic] = useState<VkMusicResult>()
+  const [mixPending, setMixPending] = useState<Exclude<VkMusicCommand, 'inspect'>>()
   const [unavailableMix, setUnavailableMix] = useState<{ command: VkMusicCommand; failure: VkMixFailure }>()
   const [saving, setSaving] = useState(false)
   const [saveResult, setSaveResult] = useState<VkSaveResult>()
@@ -162,6 +168,8 @@ function App() {
     return () => window.removeEventListener('pagehide', flush)
   }, [])
 
+  useEffect(() => window.vkMusic.onVkMusicChanged(setVkMusic), [])
+
   useEffect(() => {
     void window.vkMusic.commandVkView('status')
       .then(setSessionMode)
@@ -191,7 +199,8 @@ function App() {
 
   async function changeView(command: ViewAction) {
     const currentRequest = ++request.current
-    setMixPending(false)
+    setVkMusic(undefined)
+    setMixPending(undefined)
     setUnavailableMix(undefined)
     setSaveResult(undefined)
     setAddingTrack(false)
@@ -267,16 +276,17 @@ function App() {
 
   async function changeMix(command: Exclude<VkMusicCommand, 'inspect'>) {
     const viewRequest = request.current
-    setMixPending(true)
+    setMixPending(command)
+    setUnavailableMix(undefined)
     try {
       const result = await window.vkMusic.commandVkMusic(command)
       if (request.current === viewRequest) {
-        setUnavailableMix(result.dispatched ? undefined : { command, failure: result.failure ?? 'invalid-reply' })
+        if (result.failure) setUnavailableMix({ command, failure: result.failure })
       }
     } catch {
       if (request.current === viewRequest) setUnavailableMix({ command, failure: 'ipc' })
     } finally {
-      if (request.current === viewRequest) setMixPending(false)
+      if (request.current === viewRequest) setMixPending(undefined)
     }
   }
 
@@ -329,6 +339,12 @@ function App() {
     : saveResult === 'saved-without-artwork' ? copy.savedWithoutArtwork
     : saveResult === 'saved-with-incomplete-metadata' ? copy.savedWithIncompleteMetadata
     : saveResult === 'unavailable' ? copy.saveUnavailable : saveResult === 'failed' ? copy.saveFailed : ''
+  const music = vkMusic?.state
+  const mixStatus = mixPending === 'toggle-mix' ? copy.mixWaiting : mixPending ? copy.mixSettingsWaiting
+    : unavailableMix?.command === 'toggle-mix' ? copy.mixUnconfirmed
+    : unavailableMix ? copy.mixSettingsUnconfirmed : ''
+  const mixLabel = !localBlocked ? copy.useVkAudio : music?.mix === 'playing' ? copy.mixPause
+    : music?.mix === 'paused' ? copy.mixPlay : music?.mix === 'unavailable' ? copy.mixUnavailable : copy.mix
 
   return (
     <>
@@ -352,18 +368,18 @@ function App() {
             </button>
             <button
               type="button"
-              title={localBlocked ? copy.mixAction : undefined}
-              disabled={pending !== null || mixPending}
+              disabled={pending !== null || Boolean(mixPending) || (localBlocked && music?.controls.mix !== null)}
               onClick={() => void (localBlocked ? changeMix('toggle-mix') : switchAudio('use-vk-audio'))}
             >
-              {!localBlocked ? copy.useVkAudio : unavailableMix?.command === 'toggle-mix' ? copy.mixUnavailable : copy.mix}
+              {mixLabel}
             </button>
             <button
               type="button"
-              disabled={pending !== null || mixPending}
+              aria-expanded={music?.mixSettingsOpen ?? false}
+              disabled={pending !== null || Boolean(mixPending) || music?.controls.settings !== null || music.mixSettingsOpen}
               onClick={() => void changeMix('open-mix-settings')}
             >
-              {unavailableMix?.command === 'open-mix-settings' ? copy.mixSettingsUnavailable : copy.mixSettings}
+              {music?.controls.settings ? copy.mixSettingsUnavailable : copy.mixSettings}
             </button>
             <button type="button" disabled={!open || !localBlocked || pending !== null || saving || addingTrack} onClick={() => void saveTrack()}>
               {saving ? copy.saving : copy.save}
@@ -377,9 +393,9 @@ function App() {
               {playbackError ? copy.closeError : addingTrack ? copy.changingMembership :
                 addTrackResult ? copy.addTrackResult[addTrackResult] : saveStatus}
             </span>
-            {unavailableMix && (
-              <span className={styles.saveStatus} role="status">{copy.mixDiagnostic} VKM-{unavailableMix.failure}</span>
-            )}
+            <span className={styles.saveStatus} role="status">
+              {mixStatus}{unavailableMix && ` ${copy.mixDiagnostic} VKM-${unavailableMix.failure}`}
+            </span>
           </div>
         )}
       </header>

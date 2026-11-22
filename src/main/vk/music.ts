@@ -4,7 +4,7 @@ import { vkAddCurrentTrack, vkMixControlKinds, vkMixPageFailures, vkPageRequestC
 import type { VkMusicCommand, VkMusicResult, VkMusicState, VkPageRequest } from '../../shared/vk-music'
 import { isVkMusicPage } from './navigation'
 
-const unavailable: VkMusicResult = {
+export const unavailableMusic: VkMusicResult = {
   state: {
     mix: 'unavailable',
     mixSettingsVisible: false,
@@ -62,18 +62,18 @@ export async function requestVkPage(
 export async function commandVkMusic(
   contents: WebContents | undefined, command: VkMusicCommand, signal?: AbortSignal,
 ): Promise<VkMusicResult> {
-  if (!contents || contents.isDestroyed()) return { ...unavailable, failure: 'no-view' }
-  if (!isVkMusicPage(contents.getURL())) return { ...unavailable, failure: 'wrong-page' }
+  if (!contents || contents.isDestroyed()) return { ...unavailableMusic, failure: 'no-view' }
+  if (!isVkMusicPage(contents.getURL())) return { ...unavailableMusic, failure: 'wrong-page' }
   const result = await requestVkPage(contents, command, undefined, signal) as VkMusicResult | undefined
-  if (signal?.aborted) return { ...unavailable, failure: 'page-changed' }
-  if (!result) return { ...unavailable, failure: 'no-reply' }
-  if (!playbackStates.has(result.state?.mix)) return { ...unavailable, failure: 'invalid-reply' }
+  if (signal?.aborted) return { ...unavailableMusic, failure: 'page-changed' }
+  if (!result) return { ...unavailableMusic, failure: 'no-reply' }
+  if (!playbackStates.has(result.state?.mix)) return { ...unavailableMusic, failure: 'invalid-reply' }
   const dispatched = result.dispatched === true
-  const failure = !dispatched && vkMixPageFailures.find((code) => code === result.failure)
+  const failure = vkMixPageFailures.find((code) => code === result.failure)
   const control = (value: unknown) => value === null ? null : vkMixPageFailures.find(code => code === value)
   const mix = control(result.state.controls?.mix)
   const settings = control(result.state.controls?.settings)
-  if (mix === undefined || settings === undefined) return { ...unavailable, failure: 'invalid-reply' }
+  if (mix === undefined || settings === undefined) return { ...unavailableMusic, failure: 'invalid-reply' }
   const probe = result.probe
   const count = (value: unknown): value is number =>
     typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 99
@@ -89,6 +89,7 @@ export async function commandVkMusic(
     state: {
       mix: result.state.mix,
       mixSettingsVisible: result.state.mixSettingsVisible === true,
+      mixSettingsOpen: result.state.mixSettingsOpen === true,
       controls: { mix, settings },
       collections: {
         forYou: result.state.collections?.forYou === true,

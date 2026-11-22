@@ -1,6 +1,7 @@
 /// <reference lib="dom" />
 
 import type { VkMixPageFailure, VkMusicCommand, VkMusicResult } from '../shared/vk-music'
+import { readVkMixSettings, waitForVkMixSettings } from './vk-mix-settings'
 
 const buttonSelector = 'button, [role="button"], a[tabindex="0"], [tabindex="0"]:not(input, select, textarea)'
 const toggleTestId = 'AudioStreamMix_TogglePlayingAction'
@@ -233,4 +234,33 @@ export function readVkMusicDocument(page: Document, command: VkMusicCommand): Vk
   }
   target.button.click()
   return { state, dispatched: true }
+}
+
+export async function handleVkMixCommand(
+  page: Document, command: VkMusicCommand, url: string, deadline: number,
+): Promise<VkMusicResult> {
+  const panelOpen = readVkMixSettings(page) === 'open'
+  if (command === 'open-mix-settings' && panelOpen) {
+    const result = readVkMusicDocument(page, 'inspect')
+    return { ...result, state: { ...result.state, mixSettingsOpen: true } }
+  }
+
+  const result = readVkMusicDocument(page, command)
+  if (!result.dispatched) return { ...result, state: { ...result.state, mixSettingsOpen: panelOpen } }
+  const confirmBy = Math.min(deadline - 100, Date.now() + 2000)
+  if (command === 'open-mix-settings') {
+    const confirmation = await waitForVkMixSettings(page, url, confirmBy)
+    return confirmation === 'open'
+      ? { ...result, state: { ...result.state, mixSettingsOpen: true } }
+      : { ...result, failure: confirmation }
+  }
+
+  while (page.URL === url && Date.now() < confirmBy) {
+    const state = readVkMusicDocument(page, 'inspect').state
+    if ((state.mix === 'playing' || state.mix === 'paused') && state.mix !== result.state.mix) {
+      return { ...result, state: { ...state, mixSettingsOpen: panelOpen } }
+    }
+    await new Promise<void>(resolve => setTimeout(resolve, 120))
+  }
+  return { ...result, failure: page.URL === url ? 'not-confirmed' : 'page-changed' }
 }
