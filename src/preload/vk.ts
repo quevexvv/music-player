@@ -1,7 +1,7 @@
 import { ipcRenderer } from 'electron'
-import { vkAddCurrentTrack, vkMusicCommands, vkPageRequestChannel, vkReadTrack } from '../shared/vk-music'
+import { vkAddCurrentTrack, vkMusicCommands, vkPageRequestChannel, vkReadTrack, vkReadTrackMembership, vkRemoveCurrentTrack } from '../shared/vk-music'
 import type { VkPageRequest } from '../shared/vk-music'
-import { addCurrentVkTrack } from './vk-add-track'
+import { changeCurrentVkTrack, readCurrentVkTrackMembership } from './vk-add-track'
 import { readVkMusicDocument } from './vk-music-document'
 import { observeVkSource, readVkSource } from './vk-source'
 
@@ -24,7 +24,13 @@ function listenForRequests(): void {
       }
 
       if (request.command === vkReadTrack) port.postMessage(readVkSource())
-      else if (request.command === vkAddCurrentTrack) port.postMessage(await addCurrentVkTrack(document, request.deadline))
+      else if (request.command === vkReadTrackMembership) port.postMessage(readCurrentVkTrackMembership(document))
+      else if (request.command === vkAddCurrentTrack) port.postMessage(await changeCurrentVkTrack(document, request.deadline))
+      else if (request.command === vkRemoveCurrentTrack) {
+        if (typeof request.trackKey === 'string') {
+          port.postMessage(await changeCurrentVkTrack(document, request.deadline, request.trackKey))
+        }
+      }
       else if (vkMusicCommands.includes(request.command)) port.postMessage(readVkMusicDocument(document, request.command))
     } catch {
       // A changed or closed VK document may no longer be able to reply.

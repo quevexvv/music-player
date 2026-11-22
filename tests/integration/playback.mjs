@@ -41,10 +41,10 @@ async function waitUntil(predicate) {
 async function checkAddTrack(online, run, { title, artist }) {
   await online.executeJavaScript(`
     const nowPlaying = document.createElement('div')
-    nowPlaying.className = 'ModernAudioPlayer'
-    nowPlaying.innerHTML = '<span id="now-playing-title">Другой трек</span><a id="now-playing-artist"></a>' +
-      '<button><svg data-icon="add_24"></svg></button>' +
-      '<button><svg data-icon="dislike_outline_24"></svg></button><ul><li><span></span><a></a>' +
+    nowPlaying.innerHTML = '<h3 id="now-playing-title" title="Другой трек">Другой…</h3><p id="now-playing-artist"></p>' +
+      '<div class="ModernAudioPlayer"><div><div><button id="add-current"><svg data-icon="add_24"></svg></button></div></div>' +
+      '<div><div><button id="dislike-current"><svg data-icon="dislike_outline_24"></svg></button></div></div></div>' +
+      '<ul><li><span></span><a></a>' +
       '<button aria-label="Добавить в мою музыку"></button></li></ul>'
     nowPlaying.querySelector('#now-playing-artist').textContent = ${JSON.stringify(artist)}
     nowPlaying.querySelector('li span').textContent = ${JSON.stringify(title)}
@@ -53,23 +53,93 @@ async function checkAddTrack(online, run, { title, artist }) {
     nowPlaying.addEventListener('click', ({ target }) => {
       if (target.tagName !== 'BUTTON') return
       nowPlaying.dataset.clicks = String(Number(nowPlaying.dataset.clicks) + 1)
-      setTimeout(() => target.setAttribute('aria-label', 'Убрать из моей музыки'), 25)
+      if (target.id === 'add-current') {
+        setTimeout(() => target.querySelector('svg').setAttribute('data-icon', 'done_24'), 25)
+      }
     })
     document.body.append(nowPlaying)
   `)
   assert.equal(await run('window.vkMusic.addVkTrack()'), 'unavailable')
   assert.equal(await online.executeJavaScript('nowPlaying.dataset.clicks'), '0')
-  await online.executeJavaScript(`document.getElementById('now-playing-title').textContent = ${JSON.stringify(title)}`)
+  await online.executeJavaScript(`document.getElementById('now-playing-title').title = ${JSON.stringify(title)}`)
+  assert.equal(await run('window.vkMusic.addVkTrack()'), 'unavailable')
+  assert.equal(await online.executeJavaScript('nowPlaying.dataset.clicks'), '0')
+  await online.executeJavaScript(`document.getElementById('now-playing-title').textContent = ${JSON.stringify(title.slice(0, 4) + '…')}`)
   const click = () => run(`Array.from(document.querySelectorAll('header button'))
-    .find(button => button.textContent?.trim() === 'Добавить в мою музыку').click()`)
+    .find(button => button.textContent?.trim() === 'В моей музыке').click()`)
+  const pressed = (value) => run(`Array.from(document.querySelectorAll('header button'))
+    .find(button => button.textContent?.trim() === 'В моей музыке')?.getAttribute('aria-pressed') === '${value}'`)
   const status = (copy) => run(`Array.from(document.querySelectorAll('header [role="status"]'))
     .some(status => status.textContent?.trim() === ${JSON.stringify(copy)})`)
+  await online.executeJavaScript(`
+    const competingAdd = document.createElement('button')
+    competingAdd.setAttribute('aria-label', 'Добавить в мою музыку')
+    nowPlaying.querySelector('.ModernAudioPlayer').append(competingAdd)
+  `)
+  assert.equal(await run('window.vkMusic.addVkTrack()'), 'unavailable')
+  assert.equal(await online.executeJavaScript('nowPlaying.dataset.clicks'), '0')
+  await online.executeJavaScript('competingAdd.remove()')
   await click()
   await waitUntil(() => status('Трек добавлен в мою музыку ВКонтакте'))
-  await click()
-  await waitUntil(() => status('Трек уже есть в моей музыке ВКонтакте'))
+  await waitUntil(() => pressed(true))
+  assert.equal(await run('window.vkMusic.addVkTrack()'), 'already-added')
   assert.equal(await online.executeJavaScript('nowPlaying.dataset.clicks'), '1')
-  await online.executeJavaScript('nowPlaying.remove()')
+  await online.executeJavaScript(`
+    const singleArtistMetadata = navigator.mediaSession.metadata
+    navigator.mediaSession.metadata = null
+    nowPlaying.remove()
+  `)
+  await waitUntil(() => pressed(false))
+
+  await online.executeJavaScript(`
+    const compactArtists = [singleArtistMetadata.artist, 'Гость', 'Группа']
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: singleArtistMetadata.title, artist: compactArtists.join(', '),
+    })
+    const compact = document.createElement('section')
+    compact.innerHTML = '<div><div id="compact-title"></div><div id="compact-artist" style="display:flex"></div>' +
+      '<input type="range"><div><div><div><div><div role="group">' +
+      '<button id="compact-add"><svg class="vkuiIcon--done_outline_24"></svg></button>' +
+      '<button><svg class="vkuiIcon--thumbs_down_outline_24"></svg></button></div></div></div></div></div></div>'
+    compact.querySelector('#compact-title').textContent = ${JSON.stringify(title)}
+    compact.querySelector('#compact-artist').textContent = compactArtists.toReversed().join(' , ')
+    compact.dataset.clicks = '0'
+    compact.querySelector('#compact-add').addEventListener('click', ({ currentTarget }) => {
+      const icon = currentTarget.querySelector('svg')
+      const added = icon.classList.contains('vkuiIcon--done_outline_24')
+      setTimeout(() => icon.setAttribute('class', added ? 'vkuiIcon--add_24' : 'vkuiIcon--done_outline_24'), 1500)
+      compact.dataset.clicks = String(Number(compact.dataset.clicks) + 1)
+    })
+    document.body.append(compact)
+  `)
+  assert.equal(await run('window.vkMusic.addVkTrack()'), 'unavailable')
+  await online.executeJavaScript(`
+    const compactArtist = document.getElementById('compact-artist')
+    compactArtist.replaceChildren(...compactArtists.flatMap((name, index) => {
+      const link = document.createElement('a')
+      link.textContent = name
+      return index > 0 ? [', ', link] : [link]
+    }))
+  `)
+  assert.equal(await online.executeJavaScript(`compactArtist.innerText.replace(/\\s+/g, ' ')`),
+    [artist, 'Гость', 'Группа'].join(' , '))
+  await click()
+  await waitUntil(() => status('Трек убран из моей музыки ВКонтакте'))
+  assert.equal(await online.executeJavaScript('compact.dataset.clicks'), '1')
+  await click()
+  await waitUntil(() => status('Трек добавлен в мою музыку ВКонтакте'))
+  await waitUntil(() => pressed(true))
+  const membership = await run('window.vkMusic.getVkTrackMembership()')
+  assert.equal(membership.added, true)
+  await online.executeJavaScript(`
+    const testMetadata = navigator.mediaSession.metadata
+    const compactTitle = document.getElementById('compact-title')
+    navigator.mediaSession.metadata = new MediaMetadata({ title: 'Следующий трек', artist: testMetadata.artist })
+    compactTitle.textContent = 'Следующий трек'
+  `)
+  assert.equal(await run(`window.vkMusic.removeVkTrack(${JSON.stringify(membership.trackKey)})`), 'unavailable')
+  assert.equal(await online.executeJavaScript('compact.dataset.clicks'), '2')
+  await online.executeJavaScript('navigator.mediaSession.metadata = singleArtistMetadata; compact.remove()')
 }
 
 export async function checkPlayback(window, sample) {

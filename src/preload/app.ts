@@ -38,6 +38,8 @@ const bridge: AppBridge = {
   commandVkMusic: (command) => ipcRenderer.invoke(vkMusicChannel, command),
   saveVkTrack: () => ipcRenderer.invoke(vkSaveChannel),
   addVkTrack: () => ipcRenderer.invoke(vkAddTrackChannel),
+  removeVkTrack: (trackKey) => ipcRenderer.invoke(vkAddTrackChannel, 'remove', trackKey),
+  getVkTrackMembership: () => ipcRenderer.invoke(vkAddTrackChannel, 'status'),
   commandVkView: (command) => ipcRenderer.invoke(vkViewChannel, command),
 }
 

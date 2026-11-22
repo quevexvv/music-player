@@ -203,7 +203,8 @@
 }
 
 .queueControls button:hover:not(:disabled),
-.queueControls button[aria-pressed='true'] {
+.queueControls button[aria-pressed='true'],
+.actions button[aria-pressed='true'] {
   background: var(--selected);
   border-color: var(--accent);
 }
