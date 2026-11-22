@@ -2,6 +2,7 @@
 
 import { vkCollectionKeys } from '../shared/vk-collections'
 import type { VkCollectionKey, VkCollectionMode, VkCollections, VkCollectionTarget } from '../shared/vk-collections'
+import { isVkMusicPage } from '../shared/vk-navigation'
 
 const titles = {
   forYou: ['для вас'],
@@ -11,7 +12,7 @@ const titles = {
 }
 const recommendationTitle = '[data-testid="RecomsAlgoritmCard_Title"]'
 const genreHeading = '[data-testid="AudioCatalog_BlockHeaderGenres"]'
-const sectionHeading = 'main :is(h2, h3, [role="heading"]), [role="main"] :is(h2, h3, [role="heading"])'
+const sectionHeading = 'main :is(h2, h3), [role="main"] :is(h2, h3), [role="heading"]'
 const nativeControl = 'a[href], button, [role="button"], [role="link"]'
 const overviewControl = '[role="tab"], nav a[href], [role="navigation"] a[href]'
 
@@ -45,7 +46,7 @@ function canOpen(control: HTMLElement, overview = false): boolean {
     const target = URL.parse(anchor.href)
     const browsingContext = anchor.target || anchor.ownerDocument.querySelector('base[target]')?.getAttribute('target')
     return current !== null && target !== null && target.origin === current.origin &&
-      target.pathname === '/audio' && !target.username && !target.password &&
+      isVkMusicPage(target.href) &&
       !anchor.hasAttribute('download') && (!browsingContext || browsingContext.toLowerCase() === '_self') &&
       (overview || Boolean(target.search || target.hash))
   }
@@ -71,6 +72,10 @@ function destinations(page: Document): Map<VkCollectionKey, Destination> {
   for (const key of vkCollectionKeys) {
     if (key === 'genres') {
       const markers = Array.from(page.querySelectorAll<HTMLElement>(genreHeading)).filter(visible)
+      if (!markers.length) {
+        markers.push(...Array.from(page.querySelectorAll<HTMLElement>(sectionHeading))
+          .filter(heading => label(heading.textContent) === 'жанры' && visible(heading)))
+      }
       if (markers.length === 1) result.set(key, markerDestination(markers[0], false))
       continue
     }

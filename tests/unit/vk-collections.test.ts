@@ -110,3 +110,13 @@ test('opens the native overview or exposes a known marker without guessing a rou
   expect(genres.scrollIntoView).toHaveBeenCalledOnce()
   expect(openVkCollection(page(), 'overview')).toBe('unavailable')
 })
+
+test('opens the account audio overview and locates a semantically marked genre heading', () => {
+  const overview = element({ text: 'Обзор', href: 'https://vk.ru/audios123456?section=all' })
+  const genres = element({ text: 'Жанры' })
+  const document = page({ navigation: [overview.dom], headings: [genres.dom] })
+  expect(openVkCollection(document, 'overview')).toBe('open')
+  expect(overview.click).toHaveBeenCalledOnce()
+  expect(openVkCollection(document, 'genres')).toBe('locate')
+  expect(genres.scrollIntoView).toHaveBeenCalledOnce()
+})

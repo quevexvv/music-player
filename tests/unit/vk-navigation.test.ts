@@ -3,9 +3,14 @@ import { isAllowedVkNavigation } from '../../src/main/vk/navigation'
 
 test.each([
   ['https://vk.com/audio', true],
+  ['https://vk.ru/audios123456?section=all', true],
+  ['https://vk.ru/audios-123456', true],
   ['https://vk.ru/login?to=audio', true],
   ['https://id.vk.ru/qr_auth', true],
   ['https://vk.ru/feed', false],
+  ['https://vk.ru/audios-example', false],
+  ['https://vk.ru/audios123456/extra', false],
+  ['https://vk.ru/audios123456.evil', false],
   ['https://id.vk.ru.evil.test/qr_auth', false],
   ['https://guest@vk.ru/audio', false],
   ['https://vk.ru:8443/audio', false],

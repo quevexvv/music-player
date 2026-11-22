@@ -331,7 +331,7 @@ export async function checkPlayback(window, sample) {
   assert.equal(online.isDestroyed(), false)
   assert.equal(online.isAudioMuted(), true)
   assert.equal(local.isAudioMuted(), false)
-  await run(`${audio}.play()`)
+  await run(`${audio}.loop = true; ${audio}.play()`)
   await waitUntil(() => local.isCurrentlyAudible())
   await run(`(() => { ${audio}.currentTime = 0.8 })()`)
   await waitUntil(() => run(`!${audio}.seeking && ${audio}.currentTime >= 0.79`))

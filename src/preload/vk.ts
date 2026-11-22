@@ -2,13 +2,13 @@ import { ipcRenderer } from 'electron'
 import { isVkCollectionTarget } from '../shared/vk-collections'
 import { vkAddCurrentTrack, vkMusicCommands, vkOpenCollection, vkPageRequestChannel, vkReadTrack, vkReadTrackMembership, vkRemoveCurrentTrack } from '../shared/vk-music'
 import type { VkPageRequest } from '../shared/vk-music'
+import { isVkMusicPage, isVkSiteOrigin } from '../shared/vk-navigation'
 import { changeCurrentVkTrack, readCurrentVkTrackMembership } from './vk-add-track'
 import { openVkCollection } from './vk-collections'
 import { handleVkMixCommand } from './vk-music-document'
 import { observeVkSource, readVkSource } from './vk-source'
 
-const vkOrigins = ['https://vk.ru', 'https://vk.com']
-if (process.isMainFrame && vkOrigins.includes(location.origin)) {
+if (process.isMainFrame && isVkSiteOrigin(location.origin)) {
   observeVkSource()
   listenForRequests()
 }
@@ -21,7 +21,7 @@ function listenForRequests(): void {
     try {
       if (!request ||
         !Number.isFinite(request.deadline) || Date.now() >= request.deadline ||
-        location.href !== request.url || !vkOrigins.includes(location.origin) || location.pathname !== '/audio') {
+        location.href !== request.url || !isVkMusicPage(location.href)) {
         return
       }
 

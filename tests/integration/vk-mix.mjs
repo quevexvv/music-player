@@ -76,8 +76,13 @@ export async function checkVkLifecycle(window) {
     await next(value => value?.state.controls.mix === 'missing')
     await contents.executeJavaScript(`
       document.querySelector('main').innerHTML =
+        '<nav><a id="overview" role="tab" href="/audios123456?section=all">Обзор</a></nav>' +
         '<a id="for-you" href="/audio?fixture=for-you"><span data-testid="RecomsAlgoritmCard_Title">Для вас</span></a>' +
-        '<h3>Плейлисты дня</h3><h3 data-testid="AudioCatalog_BlockHeaderGenres">Жанры</h3>'
+        '<h3>Плейлисты дня</h3><div role="heading" aria-level="2">Жанры</div>'
+      document.querySelector('#overview').onclick = event => {
+        event.preventDefault()
+        history.pushState(null, '', event.currentTarget.href)
+      }
       document.querySelector('#for-you').onclick = event => {
         event.preventDefault()
         history.pushState(null, '', event.currentTarget.href)
@@ -90,6 +95,9 @@ export async function checkVkLifecycle(window) {
     assert.deepEqual(collections.state.collections, {
       forYou: 'open', discoveries: 'unavailable', newReleases: 'unavailable', dailyPlaylists: 'locate', genres: 'locate',
     })
+    assert.equal(await run('window.vkMusic.openVkCollection("overview")'), 'open')
+    assert.equal(contents.getURL(), 'https://vk.com/audios123456?section=all')
+    assert.equal((await inspect()).state.collections.genres, 'locate')
     assert.equal(await run('window.vkMusic.openVkCollection("genres")'), 'locate')
     assert.equal(await run('window.vkMusic.openVkCollection("newReleases")'), 'unavailable')
     assert.equal(await run('window.vkMusic.openVkCollection("https://example.com/audio")'), 'unavailable')
