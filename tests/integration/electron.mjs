@@ -7,7 +7,7 @@ import { fileURLToPath, URL } from 'node:url'
 import { BrowserWindow, session } from 'electron'
 import { checkLibrary } from './library.mjs'
 import { checkPlayback, createTestTone } from './playback.mjs'
-import { checkVkMix } from './vk-mix.mjs'
+import { checkVkLifecycle, checkVkMix } from './vk-mix.mjs'
 import { checkVkSource } from './vk-source.mjs'
 
 const id = randomUUID()
@@ -85,6 +85,7 @@ export async function checkIntegration(window) {
     otherRenderer.destroy()
     isolatedVk.destroy()
   }
+  await checkVkLifecycle(window)
   await checkPlayback(window, sample)
   const openAppearance = `new Promise(resolve => {
     document.querySelectorAll('nav button')[3].click()

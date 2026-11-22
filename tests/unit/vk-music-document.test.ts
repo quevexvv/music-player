@@ -57,6 +57,7 @@ test('does not offer controls or collections absent from the site', () => {
     state: {
       mix: 'unavailable',
       mixSettingsVisible: false,
+      controls: { mix: 'missing', settings: 'missing' },
       collections: { forYou: false, discoveries: false, newReleases: false, genres: false },
     },
     dispatched: false,

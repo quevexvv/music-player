@@ -8,6 +8,7 @@ const unavailable: VkMusicResult = {
   state: {
     mix: 'unavailable',
     mixSettingsVisible: false,
+    controls: { mix: 'missing', settings: 'missing' },
     collections: { forYou: false, discoveries: false, newReleases: false, genres: false },
   },
   dispatched: false,
@@ -15,32 +16,35 @@ const unavailable: VkMusicResult = {
 const playbackStates = new Set<VkMusicState['mix']>(['unavailable', 'paused', 'playing', 'loading', 'ready'])
 const commandTimeoutMs = 3000
 
-export async function requestVkPage(contents: WebContents | undefined, command: VkPageRequest['command'], trackKey?: string): Promise<unknown> {
-  if (!contents || contents.isDestroyed() || !isVkMusicPage(contents.getURL())) {
+export async function requestVkPage(
+  contents: WebContents | undefined, command: VkPageRequest['command'], trackKey?: string, signal?: AbortSignal,
+): Promise<unknown> {
+  if (!contents || contents.isDestroyed() || signal?.aborted) {
     return undefined
   }
 
+  const url = contents.getURL()
+  if (!isVkMusicPage(url)) return undefined
   const frame = contents.mainFrame
-  const origin = new URL(contents.getURL()).origin
   const timeoutMs = command === vkAddCurrentTrack || command === vkRemoveCurrentTrack ? 5000 : commandTimeoutMs
   const deadline = Date.now() + timeoutMs
   const { port1, port2 } = new MessageChannelMain()
   let timer: ReturnType<typeof setTimeout> | undefined
-  const timeout = new Promise<undefined>((resolve) => {
-    timer = setTimeout(() => resolve(undefined), timeoutMs)
-  })
+  let abort: (() => void) | undefined
   try {
     const reply = new Promise<unknown>((resolve) => {
+      abort = () => resolve(undefined)
+      timer = setTimeout(abort, timeoutMs)
+      signal?.addEventListener('abort', abort, { once: true })
       port1.once('message', (event) => resolve(event.data))
-      port1.once('close', () => resolve(undefined))
+      port1.once('close', abort)
       port1.start()
     })
-    const request: VkPageRequest = { command, origin, deadline, trackKey }
+    const request: VkPageRequest = { command, url, deadline, trackKey }
     frame.postMessage(vkPageRequestChannel, request, [port2])
-    const result = await Promise.race([reply, timeout])
+    const result = await reply
 
-    if (contents.isDestroyed() || frame !== contents.mainFrame || new URL(contents.getURL()).origin !== origin ||
-      !isVkMusicPage(contents.getURL())) {
+    if (signal?.aborted || contents.isDestroyed() || frame !== contents.mainFrame || contents.getURL() !== url) {
       return undefined
     }
 
@@ -49,18 +53,27 @@ export async function requestVkPage(contents: WebContents | undefined, command: 
     return undefined
   } finally {
     clearTimeout(timer)
+    if (abort) signal?.removeEventListener('abort', abort)
     port1.close()
+    port2.close()
   }
 }
 
-export async function commandVkMusic(contents: WebContents | undefined, command: VkMusicCommand): Promise<VkMusicResult> {
+export async function commandVkMusic(
+  contents: WebContents | undefined, command: VkMusicCommand, signal?: AbortSignal,
+): Promise<VkMusicResult> {
   if (!contents || contents.isDestroyed()) return { ...unavailable, failure: 'no-view' }
   if (!isVkMusicPage(contents.getURL())) return { ...unavailable, failure: 'wrong-page' }
-  const result = await requestVkPage(contents, command) as VkMusicResult | undefined
+  const result = await requestVkPage(contents, command, undefined, signal) as VkMusicResult | undefined
+  if (signal?.aborted) return { ...unavailable, failure: 'page-changed' }
   if (!result) return { ...unavailable, failure: 'no-reply' }
   if (!playbackStates.has(result.state?.mix)) return { ...unavailable, failure: 'invalid-reply' }
   const dispatched = result.dispatched === true
   const failure = !dispatched && vkMixPageFailures.find((code) => code === result.failure)
+  const control = (value: unknown) => value === null ? null : vkMixPageFailures.find(code => code === value)
+  const mix = control(result.state.controls?.mix)
+  const settings = control(result.state.controls?.settings)
+  if (mix === undefined || settings === undefined) return { ...unavailable, failure: 'invalid-reply' }
   const probe = result.probe
   const count = (value: unknown): value is number =>
     typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 99
@@ -76,6 +89,7 @@ export async function commandVkMusic(contents: WebContents | undefined, command:
     state: {
       mix: result.state.mix,
       mixSettingsVisible: result.state.mixSettingsVisible === true,
+      controls: { mix, settings },
       collections: {
         forYou: result.state.collections?.forYou === true,
         discoveries: result.state.collections?.discoveries === true,

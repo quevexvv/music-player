@@ -43,6 +43,12 @@ function isEnabled(button: HTMLElement): boolean {
 
 type ButtonMatch = { button: HTMLElement; inTile?: true } | { failure: VkMixPageFailure }
 
+function controlFailure(match: ButtonMatch): VkMixPageFailure | null {
+  if ('failure' in match) return match.failure
+  if (match.button.getAttribute('aria-busy') === 'true') return 'loading'
+  return isEnabled(match.button) ? null : 'disabled'
+}
+
 function bestMatch(buttons: Iterable<HTMLElement>): ButtonMatch | undefined {
   const all = Array.from(buttons)
   const visible = all.filter(isDisplayed)
@@ -187,6 +193,7 @@ export function readVkMusicDocument(page: Document, command: VkMusicCommand): Vk
   const state: VkMusicResult['state'] = {
     mix,
     mixSettingsVisible: 'button' in settings && isEnabled(settings.button),
+    controls: { mix: controlFailure(toggle), settings: controlFailure(settings) },
     collections: {
       forYou: titles.has('Для вас'),
       discoveries: titles.has('Открытия'),

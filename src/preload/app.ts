@@ -2,7 +2,8 @@ import { contextBridge, ipcRenderer } from 'electron'
 import { appearanceChannel } from '../shared/appearance'
 import { libraryChangedChannel, libraryChannel } from '../shared/library'
 import { localTrackChannel } from '../shared/local-track'
-import { vkAddTrackChannel, vkMusicChannel, vkSaveChannel, vkViewChannel } from '../shared/vk-view'
+import type { VkMusicResult } from '../shared/vk-music'
+import { vkAddTrackChannel, vkMusicChangedChannel, vkMusicChannel, vkSaveChannel, vkViewChannel } from '../shared/vk-view'
 import { stopLocalPlaybackChannel } from '../shared/app-bridge'
 import type { AppBridge } from '../shared/app-bridge'
 
@@ -36,6 +37,11 @@ const bridge: AppBridge = {
   },
   commandLocalTrack: (command) => ipcRenderer.invoke(localTrackChannel, command),
   commandVkMusic: (command) => ipcRenderer.invoke(vkMusicChannel, command),
+  onVkMusicChanged(handler) {
+    const listener = (_event: Electron.IpcRendererEvent, result: VkMusicResult | undefined) => handler(result)
+    ipcRenderer.on(vkMusicChangedChannel, listener)
+    return () => { ipcRenderer.removeListener(vkMusicChangedChannel, listener) }
+  },
   saveVkTrack: () => ipcRenderer.invoke(vkSaveChannel),
   addVkTrack: () => ipcRenderer.invoke(vkAddTrackChannel),
   removeVkTrack: (trackKey) => ipcRenderer.invoke(vkAddTrackChannel, 'remove', trackKey),

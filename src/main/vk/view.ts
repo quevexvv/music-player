@@ -5,7 +5,7 @@ import { app, dialog, session, WebContentsView } from 'electron'
 import type { BrowserWindow, Session } from 'electron'
 import { vkAddCurrentTrack, vkCaptureFailures, vkReadTrack, vkReadTrackMembership, vkRemoveCurrentTrack } from '../../shared/vk-music'
 import type { VkMusicCommand, VkMusicResult } from '../../shared/vk-music'
-import { isVkTrackKey, vkAddTrackFailures, vkAddTrackResults } from '../../shared/vk-view'
+import { isVkTrackKey, vkAddTrackFailures, vkAddTrackResults, vkMusicChangedChannel } from '../../shared/vk-view'
 import type { VkAddTrackResult, VkSaveResult, VkSessionMode, VkSessionNotice, VkTrackMembership } from '../../shared/vk-view'
 import { decodeWebp } from './artwork'
 import { mediaUrl } from './dash'
@@ -46,6 +46,9 @@ export class VkView {
   private readonly diagnoseMedia = !app.isPackaged && Boolean(process.env.ELECTRON_RENDERER_URL)
   private readonly mixDiagnostics = new Set<string>()
   private page = new AbortController()
+  private musicPage = new AbortController()
+  private musicPoll?: ReturnType<typeof setTimeout>
+  private lastMusic = ''
 
   constructor(private readonly window: BrowserWindow) {
     this.window.on('resize', () => this.resize())
@@ -87,9 +90,20 @@ export class VkView {
     view.webContents.on('will-frame-navigate', guardNavigation)
     view.webContents.on('will-redirect', guardNavigation)
     view.webContents.on('did-start-navigation', (event) => {
-      if (event.isMainFrame && !event.isSameDocument) this.resetMedia()
+      if (!event.isMainFrame) return
+      this.stopMusicObservation()
+      if (!event.isSameDocument) this.resetMedia()
     })
-    view.webContents.on('render-process-gone', () => this.resetMedia())
+    view.webContents.on('did-navigate-in-page', (_event, _url, isMainFrame) => {
+      if (isMainFrame && this.view === view) this.observeMusic()
+    })
+    view.webContents.on('dom-ready', () => {
+      if (this.view === view) this.observeMusic()
+    })
+    view.webContents.on('render-process-gone', () => {
+      this.stopMusicObservation()
+      this.resetMedia()
+    })
     view.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
 
     view.setVisible(this.visible)
@@ -118,6 +132,8 @@ export class VkView {
   setVisible(visible: boolean): void {
     this.visible = visible
     this.view?.setVisible(visible)
+    if (visible) this.observeMusic()
+    else this.stopMusicObservation()
   }
 
   setPlaybackEnabled(enabled: boolean): void {
@@ -131,6 +147,7 @@ export class VkView {
 
   close(): Promise<void> | undefined {
     this.openRequest++
+    this.stopMusicObservation()
     this.resetMedia()
     if (!this.view) return this.closing
 
@@ -168,7 +185,7 @@ export class VkView {
   }
 
   async music(command: VkMusicCommand): Promise<VkMusicResult> {
-    const result = await commandVkMusic(this.view?.webContents, command)
+    const result = await commandVkMusic(this.view?.webContents, command, this.musicPage.signal)
     if (this.diagnoseMedia && result.failure && result.probe) {
       const { scopes, controls, labelled, icons, kinds } = result.probe
       const line = `[VK mix] command=${command} failure=${result.failure} scopes=${scopes} controls=${controls} labelled=${labelled} icons=${icons} kinds=${kinds.join(',') || 'none'}`
@@ -179,6 +196,34 @@ export class VkView {
       }
     }
     return result
+  }
+
+  private publishMusic(result: VkMusicResult | undefined): void {
+    const key = result ? JSON.stringify(result) : ''
+    if (key === this.lastMusic || this.window.webContents.isDestroyed()) return
+    this.lastMusic = key
+    this.window.webContents.send(vkMusicChangedChannel, result)
+  }
+
+  private stopMusicObservation(): void {
+    this.musicPage.abort()
+    this.musicPage = new AbortController()
+    clearTimeout(this.musicPoll)
+    this.publishMusic(undefined)
+  }
+
+  private observeMusic(): void {
+    this.stopMusicObservation()
+    const contents = this.view?.webContents
+    if (!contents || !this.visible) return
+    const { signal } = this.musicPage
+    const refresh = async () => {
+      const snapshot = await commandVkMusic(contents, 'inspect', signal)
+      if (signal.aborted) return
+      this.publishMusic(snapshot)
+      this.musicPoll = setTimeout(() => void refresh(), 1000)
+    }
+    void refresh()
   }
 
   async trackMembership(): Promise<VkTrackMembership | undefined> {

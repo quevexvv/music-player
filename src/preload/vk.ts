@@ -19,7 +19,7 @@ function listenForRequests(): void {
     try {
       if (!request ||
         !Number.isFinite(request.deadline) || Date.now() >= request.deadline ||
-        location.origin !== request.origin || !vkOrigins.includes(location.origin) || location.pathname !== '/audio') {
+        location.href !== request.url || !vkOrigins.includes(location.origin) || location.pathname !== '/audio') {
         return
       }
 

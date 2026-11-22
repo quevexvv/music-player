@@ -16,13 +16,14 @@ export const vkCaptureFailures = [
 export interface VkPageRequest {
   command: VkMusicCommand | typeof vkReadTrack | typeof vkAddCurrentTrack | typeof vkRemoveCurrentTrack | typeof vkReadTrackMembership
   trackKey?: string
-  origin: string
+  url: string
   deadline: number
 }
 
 export interface VkMusicState {
   mix: 'unavailable' | 'paused' | 'playing' | 'loading' | 'ready'
   mixSettingsVisible: boolean
+  controls: { mix: VkMixPageFailure | null; settings: VkMixPageFailure | null }
   collections: {
     forYou: boolean
     discoveries: boolean
@@ -35,7 +36,7 @@ export const vkMixPageFailures = [
   'missing', 'marker-only', 'hidden', 'ambiguous', 'disabled', 'loading', 'tile-without-control', 'marker-family',
 ] as const
 export type VkMixPageFailure = typeof vkMixPageFailures[number]
-export type VkMixFailure = VkMixPageFailure | 'no-view' | 'wrong-page' | 'no-reply' | 'invalid-reply' | 'ipc'
+export type VkMixFailure = VkMixPageFailure | 'no-view' | 'wrong-page' | 'no-reply' | 'invalid-reply' | 'page-changed' | 'ipc'
 
 export const vkMixControlKinds = ['settings', 'play', 'dismiss', 'filter', 'menu', 'other'] as const
 

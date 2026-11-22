@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { MessageChannelMain } from 'electron'
+import { setTimeout } from 'node:timers/promises'
+import { MessageChannelMain, session, webContents } from 'electron'
 
 async function command(contents, command) {
   const { port1, port2 } = new MessageChannelMain()
@@ -9,12 +10,83 @@ async function command(contents, command) {
     const reply = once(port1, 'message', { signal: globalThis.AbortSignal.timeout(3000) })
     port1.start()
     contents.mainFrame.postMessage('vk-music:page-request', {
-      command, origin: 'https://vk.com', deadline,
+      command, url: contents.getURL(), deadline,
     }, [port2])
     const [message] = await reply
     return message.data
   } finally {
     port1.close()
+  }
+}
+
+export async function checkVkLifecycle(window) {
+  const url = 'https://vk.com/audio'
+  const browserSession = session.fromPartition('vk', { cache: false })
+  browserSession.protocol.handle('https', () => new globalThis.Response('<main></main>', {
+    headers: { 'content-type': 'text/html' },
+  }))
+  const run = script => window.webContents.executeJavaScript(script)
+  const invoke = command => run(`window.vkMusic.commandVkView(${JSON.stringify(command)})`)
+  const fill = (contents, label) => contents.executeJavaScript(`
+    document.querySelector('main').innerHTML = '<button>${label}</button>'
+    document.querySelector('main button').onclick = () => {
+      document.documentElement.dataset.clicks = Number(document.documentElement.dataset.clicks ?? 0) + 1
+    }
+    void 0
+  `)
+  const snapshots = () => run('window.vkSnapshots.splice(0)')
+  const inspect = () => run('window.vkMusic.commandVkMusic("inspect")')
+  const next = async (matches) => {
+    const expires = Date.now() + 4000
+    do {
+      const seen = await snapshots()
+      if (seen.some(matches)) return
+      await setTimeout(40)
+    } while (Date.now() < expires)
+    assert.fail('Timed out waiting for the VK adapter snapshot')
+  }
+
+  await run(`
+    window.vkSnapshots = []
+    window.stopVkSnapshots = window.vkMusic.onVkMusicChanged(value => window.vkSnapshots.push(value))
+    void 0
+  `)
+  try {
+    await invoke('show')
+    await invoke('open')
+    let contents = webContents.getAllWebContents().find(contents => contents.getURL() === url)
+    assert.ok(contents)
+    await next(value => value?.state.controls.mix === 'missing')
+    await fill(contents, 'Слушать VK Микс')
+    await next(value => value?.state.mix === 'paused')
+    await contents.executeJavaScript('history.pushState(null, "", "/audio?fixture=other")')
+    let cleared = false
+    await next(value => {
+      if (value === undefined) cleared = true
+      return cleared && value?.state.mix === 'paused'
+    })
+    await setTimeout(1100)
+    assert.deepEqual(await snapshots(), [])
+    assert.equal((await run('window.vkMusic.commandVkMusic("toggle-mix")')).dispatched, true)
+    assert.equal(await contents.executeJavaScript('document.documentElement.dataset.clicks'), '1')
+
+    await contents.loadURL(`${url}?fixture=reload`)
+    await next(value => value?.state.controls.mix === 'missing')
+    await invoke('logout')
+    await next(value => value === undefined)
+    assert.equal((await inspect()).failure, 'no-view')
+    await invoke('open')
+    contents = webContents.getAllWebContents().find(contents => contents.getURL() === url)
+    assert.ok(contents)
+    assert.equal((await inspect()).state.controls.mix, 'missing')
+  } finally {
+    await run('window.stopVkSnapshots()')
+    await invoke('close')
+    await invoke('hide')
+    browserSession.protocol.unhandle('https')
+    const reloaded = once(window.webContents, 'did-finish-load')
+    window.reload()
+    await reloaded
   }
 }
 

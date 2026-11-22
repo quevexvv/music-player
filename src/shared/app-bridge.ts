@@ -15,6 +15,7 @@ export interface AppBridge {
   onStopLocalPlayback(handler: () => boolean): () => void
   commandLocalTrack(command: LocalTrackCommand): Promise<LocalTrack | null>
   commandVkMusic(command: VkMusicCommand): Promise<VkMusicResult>
+  onVkMusicChanged(handler: (result: VkMusicResult | undefined) => void): () => void
   saveVkTrack(): Promise<VkSaveResult>
   addVkTrack(): Promise<VkAddTrackResult>
   removeVkTrack(trackKey: string): Promise<VkAddTrackResult>
