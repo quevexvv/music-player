@@ -206,7 +206,22 @@ function App() {
     ])
   }), [])
 
+  useLayoutEffect(() => {
+    const showing = section === 'online' && visible
+    void window.vkMusic.commandVkView(showing ? 'show' : 'hide').catch(() => {
+      if (showing) setOnlineError(copy.viewFailed)
+    })
+  }, [section, visible])
+
   useEffect(() => {
+    const viewRequest = request.current
+    void window.vkMusic.commandVkView('view-state').then(state => {
+      if (request.current !== viewRequest) return
+      setOpen(state.open)
+      setHasSession(state.open)
+      setNativeMode(state.nativeMode)
+      setLocalBlocked(state.playbackEnabled)
+    }).catch(() => {})
     void window.vkMusic.commandVkView('status')
       .then(setSessionMode)
       .catch(() => setSessionMode('temporary'))
@@ -293,7 +308,6 @@ function App() {
   function navigate(next: Section) {
     if ((section === 'online') !== (next === 'online')) {
       setMembership(undefined)
-      void window.vkMusic.commandVkView(next === 'online' ? 'show' : 'hide').catch(() => setError(copy.openError))
     }
     setSection(next)
   }

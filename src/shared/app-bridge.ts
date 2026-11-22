@@ -3,7 +3,7 @@ import type { LibraryCommand, LibraryResult } from './library'
 import type { LocalTrack, LocalTrackCommand } from './local-track'
 import type { VkCollectionMode, VkCollectionTarget } from './vk-collections'
 import type { VkMusicCommand, VkMusicResult } from './vk-music'
-import type { VkAddTrackResult, VkDiagnostics, VkSaveResult, VkSessionMode, VkSessionNotice, VkTrackMembership, VkViewCommand } from './vk-view'
+import type { VkAddTrackResult, VkDiagnostics, VkSaveResult, VkSessionMode, VkSessionNotice, VkTrackMembership, VkViewCommand, VkViewState } from './vk-view'
 
 export const stopLocalPlaybackChannel = 'playback:stop-local'
 export const playbackStopTimeoutMs = 1500
@@ -24,5 +24,6 @@ export interface AppBridge {
   getVkTrackMembership(): Promise<VkTrackMembership | undefined>
   commandVkView(command: 'status'): Promise<VkSessionMode>
   commandVkView(command: 'diagnostics'): Promise<VkDiagnostics>
-  commandVkView(command: Exclude<VkViewCommand, 'status' | 'diagnostics'>): Promise<VkSessionNotice | void>
+  commandVkView(command: 'view-state'): Promise<VkViewState>
+  commandVkView(command: Exclude<VkViewCommand, 'status' | 'diagnostics' | 'view-state'>): Promise<VkSessionNotice | void>
 }

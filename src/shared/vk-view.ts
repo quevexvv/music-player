@@ -6,13 +6,14 @@ export const vkSaveChannel = 'vk-music:save'
 export const vkAddTrackChannel = 'vk-music:add-track'
 export const vkViewCommands = [
   'open', 'close', 'show', 'hide', 'use-local-audio', 'use-vk-audio', 'logout', 'status',
-  'use-native-view', 'use-integrated-view', 'retry', 'diagnostics',
+  'use-native-view', 'use-integrated-view', 'retry', 'diagnostics', 'view-state',
 ] as const
 
 export type VkViewCommand = typeof vkViewCommands[number]
 export type VkSessionMode = 'persistent' | 'temporary'
 export type VkSessionNotice = 'saved-session-unavailable'
 export interface VkDiagnostics { appVersion: string; electronVersion: string }
+export interface VkViewState { open: boolean; nativeMode: boolean; playbackEnabled: boolean }
 export type VkSaveResult = 'saved' | 'saved-with-incomplete-metadata' | 'saved-without-artwork' | 'canceled' | 'unavailable' | 'failed'
 export const vkAddTrackResults = ['added', 'already-added', 'removed', 'unconfirmed', 'unavailable'] as const
 export type VkAddTrackResult = typeof vkAddTrackResults[number]

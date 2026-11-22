@@ -32,6 +32,7 @@ export function registerVkView(window: BrowserWindow, rendererUrl: string, view:
     }
     const command = args[0] as VkViewCommand
     if (command === 'status') return view.status()
+    if (command === 'view-state') return view.state()
     if (command === 'diagnostics') return { appVersion: app.getVersion(), electronVersion: process.versions.electron }
     if (command === 'show' || command === 'hide') return view.setVisible(command === 'show')
     if (clearingSession || (logoutRequired && command !== 'logout' && command !== 'close' && command !== 'use-local-audio')) {

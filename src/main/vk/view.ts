@@ -8,7 +8,7 @@ import type { VkCollectionMode, VkCollectionTarget } from '../../shared/vk-colle
 import { vkAddCurrentTrack, vkCaptureFailures, vkOpenCollection, vkReadTrack, vkReadTrackMembership, vkRemoveCurrentTrack } from '../../shared/vk-music'
 import type { VkMusicCommand, VkMusicResult } from '../../shared/vk-music'
 import { isVkTrackKey, vkAddTrackFailures, vkAddTrackResults, vkMusicChangedChannel } from '../../shared/vk-view'
-import type { VkAddTrackResult, VkSaveResult, VkSessionMode, VkSessionNotice, VkTrackMembership } from '../../shared/vk-view'
+import type { VkAddTrackResult, VkSaveResult, VkSessionMode, VkSessionNotice, VkTrackMembership, VkViewState } from '../../shared/vk-view'
 import { decodeWebp } from './artwork'
 import { mediaUrl } from './dash'
 import { audioCdnDomains, directAudioUrl, readDirectTrack } from './direct-audio'
@@ -59,6 +59,9 @@ export class VkView {
 
   constructor(private readonly window: BrowserWindow) {
     this.window.on('resize', () => this.resize())
+    this.window.webContents.on('did-start-navigation', event => {
+      if (event.isMainFrame && !event.isSameDocument) this.setVisible(false)
+    })
     this.window.on('close', (event) => {
       if (!this.clearingSession) {
         this.close()
@@ -228,6 +231,10 @@ export class VkView {
   status(): Promise<VkSessionMode> {
     this.mode ??= getVkSessionMode()
     return this.mode
+  }
+
+  state(): VkViewState {
+    return { open: this.view !== undefined, nativeMode: this.nativeMode, playbackEnabled: this.playbackEnabled }
   }
 
   async music(command: VkMusicCommand): Promise<VkMusicResult> {

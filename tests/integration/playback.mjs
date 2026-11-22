@@ -237,6 +237,17 @@ export async function checkPlayback(window, sample) {
   await online.executeJavaScript(`window.testMarker = "original VK page"; ${audio}.play()`, true)
   await waitUntil(() => online.isCurrentlyAudible())
 
+  const shellReloaded = new Promise(resolve => local.once('did-finish-load', resolve))
+  window.reload()
+  await shellReloaded
+  await waitUntil(() => run('document.querySelector("nav [aria-current]")?.textContent === "Офлайн"'))
+  assert.equal(onlineView.getVisible(), false, 'The reloaded shell must hide VK on the offline tab.')
+  assert.equal(online.isCurrentlyAudible(), true)
+  await run('document.querySelector("nav button").click()')
+  await waitUntil(() => onlineView.getVisible() && run(`document.querySelector('main').hidden &&
+    Array.from(document.querySelectorAll('header button')).some(button => button.textContent === 'Закрыть VK Музыку')`))
+  assert.equal(await online.executeJavaScript('window.testMarker'), 'original VK page')
+
   const mp3Metadata = { title: 'Прямой сигнал: MP3', artist: 'Тестовый исполнитель', album: 'Синтетический альбом',
     artwork: [{ src: coverUrl }] }
   const aacMetadata = { title: 'Фрагменты AAC', artist: 'Тестовый исполнитель', album: 'Синтетический альбом' }
