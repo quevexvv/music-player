@@ -14,6 +14,9 @@
   padding: 0 var(--space-6);
   border-bottom: 1px solid var(--border);
   overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: var(--control-border) var(--surface);
   white-space: nowrap;
 }
 
@@ -32,7 +35,12 @@
 
 .collections {
   height: 44px;
-  scrollbar-width: thin;
+}
+
+.onlineStatus {
+  flex: 0 0 auto;
+  max-width: min(350px, 60%);
+  white-space: normal;
 }
 
 .header button,
@@ -88,7 +96,24 @@
 
 .header button:disabled,
 .content button:disabled {
-  opacity: 0.55;
+  border-color: var(--border);
+  background: var(--background);
+  color: var(--muted);
+  cursor: not-allowed;
+}
+
+@media (max-width: 720px) {
+  .actions {
+    padding-inline: var(--space-2);
+  }
+
+  .collections button {
+    min-height: 32px;
+  }
+
+  .collections button:focus-visible {
+    outline-offset: -3px;
+  }
 }
 
 .content {
@@ -131,6 +156,31 @@
 .session {
   padding: var(--space-6);
   border-top: 1px solid var(--border);
+}
+
+.diagnostics {
+  margin-block-start: var(--space-4);
+}
+
+.diagnostics summary {
+  width: fit-content;
+  padding-block: var(--space-1);
+  cursor: pointer;
+}
+
+.diagnostics summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.diagnostics dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: var(--space-1) var(--space-2);
+}
+
+.diagnostics dd {
+  margin: 0;
 }
 
 .player {

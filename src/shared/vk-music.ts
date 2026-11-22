@@ -37,7 +37,7 @@ export const vkMixPageFailures = [
   'not-confirmed', 'page-changed',
 ] as const
 export type VkMixPageFailure = typeof vkMixPageFailures[number]
-export type VkMixFailure = VkMixPageFailure | 'no-view' | 'wrong-page' | 'no-reply' | 'invalid-reply' | 'audio-inactive' | 'ipc'
+export type VkMixFailure = VkMixPageFailure | 'no-view' | 'wrong-page' | 'no-reply' | 'invalid-reply' | 'audio-inactive' | 'site-unavailable' | 'ipc'
 
 export const vkMixControlKinds = ['settings', 'play', 'dismiss', 'filter', 'menu', 'other'] as const
 

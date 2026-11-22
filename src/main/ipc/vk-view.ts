@@ -1,4 +1,4 @@
-import { ipcMain } from 'electron'
+import { app, ipcMain } from 'electron'
 import type { BrowserWindow } from 'electron'
 import { isVkCollectionTarget } from '../../shared/vk-collections'
 import { vkMusicCommands } from '../../shared/vk-music'
@@ -32,14 +32,19 @@ export function registerVkView(window: BrowserWindow, rendererUrl: string, view:
     }
     const command = args[0] as VkViewCommand
     if (command === 'status') return view.status()
+    if (command === 'diagnostics') return { appVersion: app.getVersion(), electronVersion: process.versions.electron }
     if (command === 'show' || command === 'hide') return view.setVisible(command === 'show')
-    if (clearingSession || (logoutRequired && (command === 'open' || command === 'use-vk-audio'))) {
+    if (clearingSession || (logoutRequired && command !== 'logout' && command !== 'close' && command !== 'use-local-audio')) {
       throw new Error('VK view is unavailable.')
     }
 
     if (command === 'logout') clearingSession = true
     try {
       if (command === 'open') return await playback.run('online', () => view.open())
+      if (command === 'retry') return await view.retry()
+      if (command === 'use-native-view' || command === 'use-integrated-view') {
+        return view.setNativeMode(command === 'use-native-view')
+      }
       if (command === 'use-vk-audio') return await playback.run('online', () => {})
       if (command === 'use-local-audio') return await playback.run('local', () => {})
       if (command === 'close') return await playback.run('local', () => view.close())

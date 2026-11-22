@@ -155,6 +155,7 @@ export async function checkPlayback(window, sample) {
   const manifest = `<MPD type="static" mediaPresentationDuration="PT1.668S">
     <Representation><BaseURL>${mediaUrl}</BaseURL><SegmentBase/></Representation></MPD>`
   let finishImage
+  let vkAvailable = true
   const slowImage = new Promise(resolve => { finishImage = resolve })
   browserSession.protocol.handle('https', ({ url }) => {
     if (url.endsWith('/slow.png')) return slowImage
@@ -177,6 +178,7 @@ export async function checkPlayback(window, sample) {
         'content-range': `bytes 0-${mp3.length - 1}/${mp3.length}`,
       },
     })
+    if (!vkAvailable) return globalThis.Response.error()
     return new globalThis.Response(
       `<audio loop src="data:audio/wav;base64,${tone}"></audio><img src="/slow.png">
       <button aria-label="Слушать VK Микс"></button><button aria-label="Настройки микса"></button>`,
@@ -338,7 +340,52 @@ export async function checkPlayback(window, sample) {
   await waitUntil(() => onlineView.getVisible())
   assert.equal(online.isAudioMuted(), true)
   assert.equal(await online.executeJavaScript('window.testMarker'), 'original VK page')
-  await run('Array.from(document.querySelectorAll("header button")).find(button => button.textContent === "Включить звук VK").click()')
+  const shellButton = (label, action) => run(`Array.from(document.querySelectorAll('header button'))
+    .find(button => button.textContent === ${JSON.stringify(label)})${action}`)
+  const hasButton = (label) => shellButton(label, '?.disabled === false')
+  const clickButton = (label) => shellButton(label, '.click()')
+  await online.executeJavaScript(`
+    document.querySelectorAll('body > button').forEach(button => button.remove())
+    const nativeControl = document.createElement('button')
+    nativeControl.id = 'native-control'
+    nativeControl.textContent = 'Кнопка сайта'
+    nativeControl.addEventListener('click', () => { nativeControl.dataset.pressed = 'true' })
+    document.body.append(nativeControl)
+  `)
+  await waitUntil(() => shellButton('Настройки недоступны', '?.disabled === true'))
+  await clickButton('Обычный вид VK')
+  await waitUntil(() => hasButton('Панель приложения'))
+  assert.equal(onlineView.getBounds().y, 112)
+  assert.equal(online.isAudioMuted(), true)
+  assert.equal(local.isCurrentlyAudible(), true)
+  assert.equal(await online.executeJavaScript('window.testMarker'), 'original VK page')
+  assert.equal(await online.executeJavaScript('nativeControl.click(); nativeControl.dataset.pressed'), 'true')
+  assert.equal(await run('window.vkMusic.openVkCollection("overview")'), 'unavailable')
+  await clickButton('Панель приложения')
+  await waitUntil(() => hasButton('Обычный вид VK'))
+  assert.equal(onlineView.getBounds().y, 156)
+  assert.equal(online.isAudioMuted(), true)
+  assert.equal(local.isCurrentlyAudible(), true)
+  assert.equal(await online.executeJavaScript('window.testMarker'), 'original VK page')
+
+  vkAvailable = false
+  await assert.rejects(online.loadURL('https://vk.com/audio?offline-fixture'))
+  await waitUntil(() => hasButton('Повторить загрузку'))
+  assert.equal(local.isCurrentlyAudible(), true)
+  const diagnostics = await run('window.vkMusic.commandVkView("diagnostics")')
+  assert.deepEqual(Object.keys(diagnostics).toSorted(), ['appVersion', 'electronVersion'])
+  await navigate(3)
+  await waitUntil(() => run('document.querySelector("details")?.textContent.includes("VK-VIEW-site-unavailable")'))
+  await navigate(0)
+  await waitUntil(() => hasButton('Повторить загрузку'))
+  await clickButton('Повторить загрузку')
+  await waitUntil(() => hasButton('Повторить загрузку'))
+  vkAvailable = true
+  await clickButton('Повторить загрузку')
+  await waitUntil(() => hasButton('Включить звук VK'))
+  assert.equal(online.isAudioMuted(), true)
+  assert.equal(local.isCurrentlyAudible(), true)
+  await clickButton('Включить звук VK')
   await waitUntil(() => !online.isAudioMuted())
   assert.equal(local.isAudioMuted(), true)
 

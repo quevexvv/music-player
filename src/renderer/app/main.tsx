@@ -9,7 +9,7 @@ import { vkCollectionKeys } from '../../shared/vk-collections'
 import type { VkCollectionTarget } from '../../shared/vk-collections'
 import type { VkMixFailure, VkMusicCommand, VkMusicResult } from '../../shared/vk-music'
 import type { AppBridge } from '../../shared/app-bridge'
-import type { VkAddTrackResult, VkSaveResult, VkSessionMode, VkTrackMembership, VkViewCommand } from '../../shared/vk-view'
+import type { VkAddTrackResult, VkDiagnostics, VkSaveResult, VkSessionMode, VkTrackMembership, VkViewCommand } from '../../shared/vk-view'
 import { AppearanceSettings } from '../features/appearance/AppearanceSettings'
 import { defaultTheme, readTheme, themeStorageKey, themeTokens } from '../features/appearance/theme'
 import styles from './shell.module.css'
@@ -18,6 +18,7 @@ const sections = ['online', 'offline', 'downloads', 'settings'] as const
 type Section = typeof sections[number]
 type ViewAction = Extract<VkViewCommand, 'open' | 'close' | 'logout'>
 type AudioAction = Extract<VkViewCommand, 'use-local-audio' | 'use-vk-audio'>
+type OnlineAction = Extract<VkViewCommand, 'use-native-view' | 'use-integrated-view' | 'retry'>
 
 declare global {
   interface Window {
@@ -38,15 +39,27 @@ const copy = {
   mix: 'VK Микс',
   mixPlay: 'Запустить Микс',
   mixPause: 'Приостановить Микс',
-  mixWaiting: 'Подтверждаем воспроизведение…',
+  mixWaiting: 'Подтверждаем действие…',
   mixUnavailable: 'Микс недоступен',
   mixSettings: 'Настройки микса',
   mixSettingsWaiting: 'Открываем настройки…',
   mixSettingsUnavailable: 'Настройки недоступны',
   mixUnconfirmed: 'VK не подтвердил действие. Проверьте плеер на странице.',
   mixSettingsUnconfirmed: 'VK не подтвердил открытие настроек. Проверьте панель на странице.',
-  mixDiagnostic: 'Код Микса',
-  collections: 'Подборки VK',
+  nativeView: 'Обычный вид VK',
+  integratedView: 'Панель приложения',
+  retry: 'Повторить загрузку',
+  retrying: 'Загружаем VK…',
+  adapterUnavailable: 'Панель не получила данные. Управление доступно на странице VK.',
+  wrongPage: 'Откройте музыкальный раздел на странице VK.',
+  siteUnavailable: 'Страница VK недоступна.',
+  viewFailed: 'Не удалось переключить вид VK.',
+  diagnostics: 'Диагностика VK',
+  diagnosticsUnavailable: 'Версии недоступны.',
+  diagnosticsClear: 'Нет зарегистрированных ошибок VK.',
+  appVersion: 'Версия приложения',
+  electronVersion: 'Версия Electron',
+  collections: 'Обзор и вид VK',
   collection: {
     overview: 'Обзор VK', forYou: 'Для вас', discoveries: 'Открытия', newReleases: 'Новинки',
     dailyPlaylists: 'Плейлисты дня', genres: 'Жанры',
@@ -133,11 +146,15 @@ function App() {
   const [section, setSection] = useState<Section>('offline')
   const [open, setOpen] = useState(false)
   const [hasSession, setHasSession] = useState(false)
-  const [pending, setPending] = useState<ViewAction | AudioAction | null>(null)
+  const [pending, setPending] = useState<ViewAction | AudioAction | OnlineAction | null>(null)
   const [error, setError] = useState('')
   const [playbackError, setPlaybackError] = useState(false)
   const [sessionMode, setSessionMode] = useState<VkSessionMode>()
   const [vkMusic, setVkMusic] = useState<VkMusicResult>()
+  const [inspectionCodes, setInspectionCodes] = useState<string[]>([])
+  const [versions, setVersions] = useState<VkDiagnostics>()
+  const [nativeMode, setNativeMode] = useState(false)
+  const [onlineError, setOnlineError] = useState('')
   const [mixPending, setMixPending] = useState<Exclude<VkMusicCommand, 'inspect'>>()
   const [unavailableMix, setUnavailableMix] = useState<{ command: VkMusicCommand; failure: VkMixFailure }>()
   const [collectionPending, setCollectionPending] = useState(false)
@@ -179,12 +196,21 @@ function App() {
     return () => window.removeEventListener('pagehide', flush)
   }, [])
 
-  useEffect(() => window.vkMusic.onVkMusicChanged(setVkMusic), [])
+  useEffect(() => window.vkMusic.onVkMusicChanged(result => {
+    setVkMusic(result)
+    if (!result) return
+    const { failure, state: { controls } } = result
+    setInspectionCodes(failure ? [`VK-VIEW-${failure}`] : [
+      ...(controls.mix ? [`VKM-${controls.mix}`] : []),
+      ...(controls.settings ? [`VKS-${controls.settings}`] : []),
+    ])
+  }), [])
 
   useEffect(() => {
     void window.vkMusic.commandVkView('status')
       .then(setSessionMode)
       .catch(() => setSessionMode('temporary'))
+    void window.vkMusic.commandVkView('diagnostics').then(setVersions).catch(() => {})
     void window.vkMusic.commandLocalTrack('current')
       .then(setTrack)
       .catch(() => setTrackUnavailable(true))
@@ -192,7 +218,7 @@ function App() {
   }, [])
 
   useEffect(() => {
-    if (!open || section !== 'online' || addingTrack) return
+    if (!open || section !== 'online' || addingTrack || nativeMode) return
     let stopped = false
     let timer: ReturnType<typeof setTimeout> | undefined
     async function refresh() {
@@ -206,11 +232,14 @@ function App() {
       stopped = true
       clearTimeout(timer)
     }
-  }, [open, section, addingTrack])
+  }, [open, section, addingTrack, nativeMode])
 
   async function changeView(command: ViewAction) {
     const currentRequest = ++request.current
     setVkMusic(undefined)
+    setInspectionCodes([])
+    setNativeMode(false)
+    setOnlineError('')
     setMixPending(undefined)
     setUnavailableMix(undefined)
     setCollectionPending(false)
@@ -235,6 +264,7 @@ function App() {
     } catch {
       if (currentRequest !== request.current) return
       if (command === 'open') {
+        setInspectionCodes(['VK-VIEW-open-failed'])
         const released = await window.vkMusic.commandVkView('close').then(() => true, () => false)
         if (currentRequest !== request.current) return
         if (released) setLocalBlocked(false)
@@ -243,6 +273,20 @@ function App() {
       setError(command === 'logout' ? copy.logoutError : command === 'close' ? copy.closeError : copy.openError)
     } finally {
       if (currentRequest === request.current) setPending(null)
+    }
+  }
+
+  async function changeOnlineView(command: OnlineAction) {
+    const viewRequest = request.current
+    setPending(command)
+    setOnlineError('')
+    try {
+      await window.vkMusic.commandVkView(command)
+      if (viewRequest === request.current && command !== 'retry') setNativeMode(command === 'use-native-view')
+    } catch {
+      if (viewRequest === request.current) setOnlineError(command === 'retry' ? copy.siteUnavailable : copy.viewFailed)
+    } finally {
+      if (viewRequest === request.current) setPending(null)
     }
   }
 
@@ -369,6 +413,16 @@ function App() {
     : unavailableMix ? copy.mixSettingsUnconfirmed : ''
   const mixLabel = !localBlocked ? copy.useVkAudio : music?.mix === 'playing' ? copy.mixPause
     : music?.mix === 'paused' ? copy.mixPlay : music?.mix === 'unavailable' ? copy.mixUnavailable : copy.mix
+  const siteUnavailable = vkMusic?.failure === 'site-unavailable'
+  const onlineStatus = pending === 'retry' ? copy.retrying : siteUnavailable ? copy.siteUnavailable : onlineError ||
+    (nativeMode ? '' : vkMusic?.failure === 'wrong-page' ? copy.wrongPage
+      : vkMusic?.failure ? copy.adapterUnavailable : '')
+  const collectionStatus = collectionPending ? copy.collectionWaiting : collectionUnavailable ? copy.collectionUnavailable : ''
+  const diagnosticCodes = Array.from(new Set([
+    ...inspectionCodes,
+    ...(unavailableMix ? [`${unavailableMix.command === 'toggle-mix' ? 'VKM' : 'VKS'}-${unavailableMix.failure}`] : []),
+    ...(collectionUnavailable ? ['VKC-unavailable'] : []),
+  ]))
 
   return (
     <>
@@ -386,53 +440,72 @@ function App() {
         </div>
         {section === 'online' && visible && (
           <div className={styles.actions}>
-            <button type="button" disabled={pending !== null && pending !== 'open'}
+            <button type="button" disabled={pending !== null && pending !== 'open' && pending !== 'retry'}
               onClick={() => void changeView('close')}>
               {copy.close}
             </button>
-            <button
-              type="button"
-              disabled={pending !== null || Boolean(mixPending) || (localBlocked && music?.controls.mix !== null)}
-              onClick={() => void (localBlocked ? changeMix('toggle-mix') : switchAudio('use-vk-audio'))}
-            >
-              {mixLabel}
-            </button>
-            <button
-              type="button"
-              aria-expanded={music?.mixSettingsOpen ?? false}
-              disabled={pending !== null || Boolean(mixPending) || music?.controls.settings !== null || music.mixSettingsOpen}
-              onClick={() => void changeMix('open-mix-settings')}
-            >
-              {music?.controls.settings ? copy.mixSettingsUnavailable : copy.mixSettings}
-            </button>
-            <button type="button" disabled={!open || !localBlocked || pending !== null || saving || addingTrack} onClick={() => void saveTrack()}>
-              {saving ? copy.saving : copy.save}
-            </button>
-            <button type="button" aria-pressed={membership?.added ?? false}
-              title={membership?.added ? copy.removeTrack : copy.addTrack}
-              disabled={!open || pending !== null || saving || addingTrack} onClick={() => void toggleTrackMembership()}>
-              {copy.trackMembership}
-            </button>
-            <span className={styles.saveStatus} role="status">
-              {playbackError ? copy.closeError : addingTrack ? copy.changingMembership :
-                addTrackResult ? copy.addTrackResult[addTrackResult] : saveStatus}
-            </span>
-            <span className={styles.saveStatus} role="status">
-              {mixStatus}{unavailableMix && ` ${copy.mixDiagnostic} VKM-${unavailableMix.failure}`}
-            </span>
+            {nativeMode && !siteUnavailable && pending !== 'retry' && (
+              <button type="button" disabled={!open || pending !== null}
+                onClick={() => void changeOnlineView('use-integrated-view')}>{copy.integratedView}</button>
+            )}
+            {(siteUnavailable || pending === 'retry') && (
+              <button type="button" disabled={pending !== null} onClick={() => void changeOnlineView('retry')}>{copy.retry}</button>
+            )}
+            {nativeMode && !siteUnavailable && !localBlocked && (
+              <button type="button" disabled={pending !== null}
+                onClick={() => void switchAudio('use-vk-audio')}>{copy.useVkAudio}</button>
+            )}
+            {!nativeMode && !siteUnavailable && pending !== 'retry' && <>
+              <button
+                type="button"
+                disabled={pending !== null || Boolean(mixPending) || (localBlocked && music?.controls.mix !== null)}
+                onClick={() => void (localBlocked ? changeMix('toggle-mix') : switchAudio('use-vk-audio'))}
+              >
+                {mixLabel}
+              </button>
+              <button
+                type="button"
+                aria-expanded={music?.mixSettingsOpen ?? false}
+                disabled={pending !== null || Boolean(mixPending) || music?.controls.settings !== null || music.mixSettingsOpen}
+                onClick={() => void changeMix('open-mix-settings')}
+              >
+                {music?.controls.settings ? copy.mixSettingsUnavailable : copy.mixSettings}
+              </button>
+              <button type="button" disabled={!open || !localBlocked || pending !== null || saving || addingTrack} onClick={() => void saveTrack()}>
+                {saving ? copy.saving : copy.save}
+              </button>
+              <button type="button" aria-pressed={membership?.added ?? false}
+                title={membership?.added ? copy.removeTrack : copy.addTrack}
+                disabled={!open || pending !== null || saving || addingTrack} onClick={() => void toggleTrackMembership()}>
+                {copy.trackMembership}
+              </button>
+              <span className={styles.saveStatus} role="status">
+                {playbackError ? copy.closeError : addingTrack ? copy.changingMembership :
+                  addTrackResult ? copy.addTrackResult[addTrackResult] : saveStatus}
+              </span>
+            </>}
+            {nativeMode && (
+              <span className={`${styles.saveStatus} ${styles.onlineStatus}`} role="status">
+                {playbackError ? copy.closeError : onlineStatus}
+              </span>
+            )}
           </div>
         )}
-        {section === 'online' && visible && (
+        {section === 'online' && visible && !nativeMode && (
           <nav className={`${styles.actions} ${styles.collections}`} aria-label={copy.collections}>
-            <button type="button" disabled={!open || pending !== null || collectionPending}
-              onClick={() => void openCollection('overview')}>{copy.collection.overview}</button>
-            {vkCollectionKeys.filter(key => music && music.collections[key] !== 'unavailable').map(key => (
-              <button key={key} type="button" disabled={pending !== null || collectionPending}
-                onClick={() => void openCollection(key)}>{copy.collection[key]}</button>
-            ))}
-            <span className={styles.saveStatus} role="status">
-              {collectionPending ? copy.collectionWaiting : collectionUnavailable ? copy.collectionUnavailable : ''}
+            <button type="button" disabled={!open || pending !== null}
+              onClick={() => void changeOnlineView('use-native-view')}>{copy.nativeView}</button>
+            <span className={`${styles.saveStatus} ${styles.onlineStatus}`} role="status">
+              {onlineStatus || mixStatus || collectionStatus}
             </span>
+            {!siteUnavailable && pending !== 'retry' && <>
+              <button type="button" disabled={!open || pending !== null || collectionPending}
+                onClick={() => void openCollection('overview')}>{copy.collection.overview}</button>
+              {vkCollectionKeys.filter(key => music && music.collections[key] !== 'unavailable').map(key => (
+                <button key={key} type="button" disabled={pending !== null || collectionPending}
+                  onClick={() => void openCollection(key)}>{copy.collection[key]}</button>
+              ))}
+            </>}
           </nav>
         )}
       </header>
@@ -441,7 +514,7 @@ function App() {
           <section>
             <h2>{copy.sections.online}</h2>
             <button className={styles.primary} type="button" disabled={pending !== null || trackPending}
-              onClick={() => void changeView('open')}>{copy.open}</button>
+              onClick={() => void changeView('open')}>{error === copy.openError ? copy.retry : copy.open}</button>
             <p role="status">{error || copy[sessionMode ?? 'checking']}</p>
           </section>
         )}
@@ -478,6 +551,16 @@ function App() {
               <p role="status">{error || copy[sessionMode ?? 'checking']}</p>
               <button type="button" disabled={pending !== null || (!hasSession && sessionMode !== 'persistent')}
                 onClick={() => void changeView('logout')}>{copy.logout}</button>
+              <details className={styles.diagnostics}>
+                <summary>{copy.diagnostics}</summary>
+                {versions ? <dl>
+                  <dt>{copy.appVersion}</dt><dd>{versions.appVersion}</dd>
+                  <dt>{copy.electronVersion}</dt><dd>{versions.electronVersion}</dd>
+                </dl> : <p>{copy.diagnosticsUnavailable}</p>}
+                {diagnosticCodes.length ? <ul>
+                  {diagnosticCodes.map(code => <li key={code}><code>{code}</code></li>)}
+                </ul> : <p>{copy.diagnosticsClear}</p>}
+              </details>
             </section>
           </div>
         )}

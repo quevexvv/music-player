@@ -20,6 +20,8 @@ import { getVkSessionMode } from './session-protection'
 import { prepareTrackExport } from './track-metadata'
 
 const vkToolbarHeight = 156
+const nativeToolbarHeight = 112
+const vkLoadTimeoutMs = 12000
 const savedPartition = 'vk-protected'
 const diagnosticMedia = new Map([
   ['application/dash+xml', 'dash'],
@@ -36,6 +38,8 @@ export class VkView {
   private view?: WebContentsView
   private closing?: Promise<void>
   private visible = false
+  private nativeMode = false
+  private siteUnavailable = false
   private playbackEnabled = false
   private browserSession?: Session
   private mode?: Promise<VkSessionMode>
@@ -93,9 +97,12 @@ export class VkView {
     view.webContents.on('will-frame-navigate', guardNavigation)
     view.webContents.on('will-redirect', guardNavigation)
     view.webContents.on('did-start-navigation', (event) => {
-      if (!event.isMainFrame) return
+      if (!event.isMainFrame || this.view !== view) return
       this.stopMusicObservation()
-      if (!event.isSameDocument) this.resetMedia()
+      if (!event.isSameDocument) {
+        this.siteUnavailable = false
+        this.resetMedia()
+      }
     })
     view.webContents.on('did-navigate-in-page', (_event, _url, isMainFrame) => {
       if (isMainFrame && this.view === view) this.observeMusic()
@@ -104,8 +111,12 @@ export class VkView {
       if (this.view === view) this.observeMusic()
     })
     view.webContents.on('render-process-gone', () => {
-      this.stopMusicObservation()
+      if (this.view !== view) return
       this.resetMedia()
+      this.reportSiteUnavailable()
+    })
+    view.webContents.on('did-fail-load', (_event, code, _description, _url, isMainFrame) => {
+      if (isMainFrame && code !== -3 && this.view === view) this.reportSiteUnavailable()
     })
     view.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
 
@@ -115,20 +126,50 @@ export class VkView {
     this.window.contentView.addChildView(view)
     this.resize()
 
-    const readiness = new AbortController()
     try {
-      const contents = view.webContents
-      // The controls can run once the document is ready, even if assets are still loading.
-      const documentReady = once(contents, 'dom-ready', { signal: readiness.signal })
-      const load = Promise.resolve().then(() => contents.loadURL(vkMusicUrl))
-      await Promise.race([documentReady, load])
+      await this.loadMusicPage(view.webContents)
     } catch {
       if (this.view === view) {
         this.close()
         throw new Error('Could not open VK Music.')
       }
+    }
+  }
+
+  async retry(): Promise<void> {
+    const view = this.view
+    if (!view || !this.visible) throw new Error('VK view is unavailable.')
+    try {
+      await this.loadMusicPage(view.webContents)
+    } catch {
+      if (this.view === view) this.reportSiteUnavailable()
+      throw new Error('Could not reload VK Music.')
+    }
+  }
+
+  setNativeMode(enabled: boolean): void {
+    if (!this.view || !this.visible) throw new Error('VK view is unavailable.')
+    this.nativeMode = enabled
+    this.resize()
+    this.observeMusic()
+  }
+
+  private async loadMusicPage(contents: WebContentsView['webContents']): Promise<void> {
+    const readiness = new AbortController()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      // The controls can run once the document is ready, even if assets are still loading.
+      const documentReady = once(contents, 'dom-ready', { signal: readiness.signal })
+      const timeout = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error('VK page load timed out.'))
+          if (!contents.isDestroyed()) contents.stop()
+        }, vkLoadTimeoutMs)
+      })
+      await Promise.race([documentReady, contents.loadURL(vkMusicUrl), timeout])
     } finally {
       readiness.abort()
+      clearTimeout(timer)
     }
   }
 
@@ -150,6 +191,8 @@ export class VkView {
 
   close(): Promise<void> | undefined {
     this.openRequest++
+    this.nativeMode = false
+    this.siteUnavailable = false
     this.stopMusicObservation()
     this.resetMedia()
     if (!this.view) return this.closing
@@ -189,6 +232,8 @@ export class VkView {
 
   async music(command: VkMusicCommand): Promise<VkMusicResult> {
     const contents = this.view?.webContents
+    if (this.siteUnavailable) return { ...unavailableMusic, failure: 'site-unavailable' }
+    if (this.nativeMode) return { ...unavailableMusic, failure: 'no-view' }
     if (command === 'inspect') return commandVkMusic(contents, command, this.musicPage.signal)
     if (!this.visible) return { ...unavailableMusic, failure: 'no-view' }
     if (command === 'toggle-mix' && !this.playbackEnabled) return { ...unavailableMusic, failure: 'audio-inactive' }
@@ -214,7 +259,7 @@ export class VkView {
 
   private publishMusic(result: VkMusicResult | undefined): void {
     const key = result ? JSON.stringify(result) : ''
-    if (key === this.lastMusic || this.window.webContents.isDestroyed()) return
+    if (key === this.lastMusic || this.window.isDestroyed() || this.window.webContents.isDestroyed()) return
     this.lastMusic = key
     this.window.webContents.send(vkMusicChangedChannel, result)
   }
@@ -231,6 +276,11 @@ export class VkView {
     this.stopMusicObservation()
     const contents = this.view?.webContents
     if (!contents || !this.visible) return
+    if (this.siteUnavailable) {
+      this.publishMusic({ ...unavailableMusic, failure: 'site-unavailable' })
+      return
+    }
+    if (this.nativeMode) return
     const { signal } = this.musicPage
     const refresh = async () => {
       const snapshot = await commandVkMusic(contents, 'inspect', signal)
@@ -241,8 +291,14 @@ export class VkView {
     void refresh()
   }
 
+  private reportSiteUnavailable(): void {
+    if (this.siteUnavailable) return
+    this.siteUnavailable = true
+    this.observeMusic()
+  }
+
   async trackMembership(): Promise<VkTrackMembership | undefined> {
-    if (!this.visible || !this.view) return undefined
+    if (!this.visible || !this.view || this.nativeMode || this.siteUnavailable) return undefined
     const signal = this.page.signal
     const reply = await requestVkPage(this.view.webContents, vkReadTrackMembership, { signal })
     if (signal.aborted || !this.visible || !reply || typeof reply !== 'object') return undefined
@@ -253,7 +309,7 @@ export class VkView {
 
   async openCollection(collection: VkCollectionTarget): Promise<VkCollectionMode> {
     const contents = this.view?.webContents
-    if (!contents || !this.visible) return 'unavailable'
+    if (!contents || !this.visible || this.nativeMode || this.siteUnavailable) return 'unavailable'
     const signal = this.page.signal
     const mode = vkCollectionMode(await requestVkPage(contents, vkOpenCollection, { collection, signal }))
     if (!this.visible || signal.aborted) return 'unavailable'
@@ -262,7 +318,7 @@ export class VkView {
   }
 
   async changeTrackMembership(trackKey?: string): Promise<VkAddTrackResult> {
-    if (!this.visible || !this.view) return 'unavailable'
+    if (!this.visible || !this.view || this.nativeMode || this.siteUnavailable) return 'unavailable'
     const signal = this.page.signal
     const reply = await requestVkPage(this.view.webContents, trackKey ? vkRemoveCurrentTrack : vkAddCurrentTrack, { trackKey, signal })
     if (signal.aborted) return 'unconfirmed'
@@ -276,7 +332,7 @@ export class VkView {
   async saveTrack(): Promise<VkSaveResult> {
     const contents = this.view?.webContents
     const browserSession = this.browserSession
-    if (!contents || !browserSession) return 'unavailable'
+    if (!contents || !browserSession || this.nativeMode || this.siteUnavailable) return 'unavailable'
     const signal = this.page.signal
     const capture = await requestVkPage(contents, vkReadTrack, { signal })
     const direct = readDirectTrack(capture)
@@ -375,7 +431,8 @@ export class VkView {
     if (!this.view) return
 
     const [width, height] = this.window.getContentSize()
-    this.view.setBounds({ x: 0, y: vkToolbarHeight, width, height: Math.max(0, height - vkToolbarHeight) })
+    const y = this.nativeMode ? nativeToolbarHeight : vkToolbarHeight
+    this.view.setBounds({ x: 0, y, width, height: Math.max(0, height - y) })
   }
 
   private async getSession(): Promise<Session> {
