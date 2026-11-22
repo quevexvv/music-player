@@ -1,0 +1,233 @@
+/* Hallmark · scope: app · genre: atmospheric · shape: app screen · v2.0.0
+ * critique: keep local music and the current playing track in view using the shell's existing palette. */
+.library {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.heading,
+.filters,
+.rowActions,
+.more {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.heading {
+  justify-content: space-between;
+}
+
+.library .heading h2 {
+  text-wrap: balance;
+  margin: 0;
+}
+
+.library input,
+.library select {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 36px;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+}
+
+.filters input {
+  flex: 1 1 10rem;
+}
+
+.library input:focus-visible,
+.library select:focus-visible,
+.folders summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.library button.addFolder:not(:disabled) {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.library button:active:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.library button[aria-pressed='true'],
+.track[data-active] {
+  background: var(--selected);
+}
+
+.folders {
+  padding: var(--space-2) var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.folders summary {
+  cursor: pointer;
+}
+
+.folders ul,
+.list,
+.grid {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.folders li,
+.track {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border-bottom: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+
+.folders li > span:first-child {
+  flex: 1 1 8rem;
+  min-width: 0;
+  font-weight: 600;
+}
+
+.library .trackButton {
+  display: flex;
+  flex: 1 1 13rem;
+  min-width: 0;
+  align-items: center;
+  gap: var(--space-2);
+  text-align: start;
+  border-color: transparent;
+}
+
+.artwork {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  flex: none;
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--muted);
+  object-fit: cover;
+}
+
+.trackText {
+  display: grid;
+  min-width: 0;
+}
+
+.trackText span {
+  color: var(--muted);
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 10rem), 1fr));
+  gap: var(--space-4);
+}
+
+.grid .track {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  padding: 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.grid .trackButton {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  padding: var(--space-2);
+}
+
+.grid .artwork {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1;
+  background: var(--selected);
+}
+
+.grid .rowActions {
+  padding: var(--space-2);
+}
+
+.grid .trash {
+  justify-self: start;
+  margin: var(--space-2);
+}
+
+.grid .track[data-active] .trackButton:hover:not(:disabled),
+.grid .track[data-active] .trackButton:active:not(:disabled) {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}
+
+.more {
+  margin-block-start: var(--space-4);
+}
+
+.status {
+  margin: 0;
+}
+
+.status:empty {
+  display: none;
+}
+
+.grid .track[data-active] {
+  border-color: var(--accent);
+}
+
+.withQueue {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(12rem, 0.33fr);
+  align-items: start;
+  gap: var(--space-4);
+}
+
+.queue {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: var(--space-4);
+  overflow-wrap: anywhere;
+}
+
+.queue h3 {
+  margin: 0;
+}
+
+.queue p {
+  margin: var(--space-2) 0;
+}
+
+.currentQueueTrack {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.queue ol {
+  display: grid;
+  gap: var(--space-2);
+  padding-inline-start: var(--space-6);
+  margin: 0;
+}
+
+@media (max-width: 760px) {
+  .withQueue {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

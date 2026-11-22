@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { URL } from 'node:url'
 import { setTimeout } from 'node:timers/promises'
 import { dialog, session, webContents } from 'electron'
+import { parseFile } from 'music-metadata'
 
 export function createTestTone() {
   const rate = 8_000
@@ -37,15 +38,67 @@ async function waitUntil(predicate) {
   assert.fail('Playback state did not change within the expected time.')
 }
 
+async function checkAddTrack(online, run, { title, artist }) {
+  await online.executeJavaScript(`
+    const nowPlaying = document.createElement('div')
+    nowPlaying.className = 'ModernAudioPlayer'
+    nowPlaying.innerHTML = '<span id="now-playing-title">Другой трек</span><a id="now-playing-artist"></a>' +
+      '<button><svg data-icon="add_24"></svg></button>' +
+      '<button><svg data-icon="dislike_outline_24"></svg></button><ul><li><span></span><a></a>' +
+      '<button aria-label="Добавить в мою музыку"></button></li></ul>'
+    nowPlaying.querySelector('#now-playing-artist').textContent = ${JSON.stringify(artist)}
+    nowPlaying.querySelector('li span').textContent = ${JSON.stringify(title)}
+    nowPlaying.querySelector('li a').textContent = ${JSON.stringify(artist)}
+    nowPlaying.dataset.clicks = '0'
+    nowPlaying.addEventListener('click', ({ target }) => {
+      if (target.tagName !== 'BUTTON') return
+      nowPlaying.dataset.clicks = String(Number(nowPlaying.dataset.clicks) + 1)
+      setTimeout(() => target.setAttribute('aria-label', 'Убрать из моей музыки'), 25)
+    })
+    document.body.append(nowPlaying)
+  `)
+  assert.equal(await run('window.vkMusic.addVkTrack()'), 'unavailable')
+  assert.equal(await online.executeJavaScript('nowPlaying.dataset.clicks'), '0')
+  await online.executeJavaScript(`document.getElementById('now-playing-title').textContent = ${JSON.stringify(title)}`)
+  const click = () => run(`Array.from(document.querySelectorAll('header button'))
+    .find(button => button.textContent?.trim() === 'Добавить в мою музыку').click()`)
+  const status = (copy) => run(`Array.from(document.querySelectorAll('header [role="status"]'))
+    .some(status => status.textContent?.trim() === ${JSON.stringify(copy)})`)
+  await click()
+  await waitUntil(() => status('Трек добавлен в мою музыку ВКонтакте'))
+  await click()
+  await waitUntil(() => status('Трек уже есть в моей музыке ВКонтакте'))
+  assert.equal(await online.executeJavaScript('nowPlaying.dataset.clicks'), '1')
+  await online.executeJavaScript('nowPlaying.remove()')
+}
+
 export async function checkPlayback(window, sample) {
   const browserSession = session.fromPartition('vk', { cache: false })
   const tone = sample.toString('base64')
   const mp3 = readFileSync(new URL('../fixtures/direct-mp3.mp3', import.meta.url))
   const mp3Url = 'https://synthetic.vkuseraudio.net/direct.mp3'
+  const fragmented = readFileSync(new URL('../fixtures/fragmented-aac.mp4', import.meta.url))
+  const manifestUrl = 'https://synthetic.vkuseraudio.ru/recording.mpd'
+  const mediaUrl = 'https://synthetic.vkuseraudio.ru/recording.mp4'
+  const coverUrl = 'https://synthetic.vkuserphoto.ru/cover.webp'
+  const cover = Buffer.from('UklGRjwAAABXRUJQVlA4IDAAAADQAQCdASoQABAAAgA0JaACdLoB+AADsAD+8Oj3/yC5YXXI1/8gP+QH/ID/+PIAAAA=', 'base64')
+  const manifest = `<MPD type="static" mediaPresentationDuration="PT1.668S">
+    <Representation><BaseURL>${mediaUrl}</BaseURL><SegmentBase/></Representation></MPD>`
   let finishImage
   const slowImage = new Promise(resolve => { finishImage = resolve })
   browserSession.protocol.handle('https', ({ url }) => {
     if (url.endsWith('/slow.png')) return slowImage
+    if (url === coverUrl) return new globalThis.Response(cover, { headers: { 'content-type': 'application/octet-stream' } })
+    if (url === manifestUrl) return new globalThis.Response(manifest, {
+      headers: { 'content-type': 'application/dash+xml', 'access-control-allow-origin': '*' },
+    })
+    if (url === mediaUrl) return new globalThis.Response(fragmented, {
+      status: 206,
+      headers: {
+        'content-type': 'video/mp4', 'content-length': String(fragmented.length),
+        'content-range': `bytes 0-${fragmented.length - 1}/${fragmented.length}`,
+      },
+    })
     if (url === mp3Url) return new globalThis.Response(mp3, {
       status: 206,
       headers: {
@@ -104,18 +157,70 @@ export async function checkPlayback(window, sample) {
   await online.executeJavaScript(`window.testMarker = "original VK page"; ${audio}.play()`, true)
   await waitUntil(() => online.isCurrentlyAudible())
 
-  await online.executeJavaScript(`(async () => {
+  const mp3Metadata = { title: 'Прямой сигнал: MP3', artist: 'Тестовый исполнитель', album: 'Синтетический альбом',
+    artwork: [{ src: coverUrl }] }
+  const aacMetadata = { title: 'Фрагменты AAC', artist: 'Тестовый исполнитель', album: 'Синтетический альбом' }
+  const useDirectTrack = () => online.executeJavaScript(`(async () => {
+    navigator.mediaSession.metadata = new MediaMetadata(${JSON.stringify(mp3Metadata)})
     const track = ${audio}
-    track.src = '${mp3Url}'
+    track.src = ${JSON.stringify(mp3Url)}
     await track.play().catch(error => { throw new Error(error.message) })
   })()`, true)
+  await useDirectTrack()
+  await checkAddTrack(online, run, mp3Metadata)
   const exportFolder = mkdtempSync(join(tmpdir(), 'vk-music-export-test-'))
-  const exportedTrack = join(exportFolder, 'VK Music.mp3')
+  const mp3File = join(exportFolder, 'Тестовый исполнитель — Прямой сигнал MP3.mp3')
+  const aacName = 'Тестовый исполнитель — Фрагменты AAC.m4a'
+  const exportedTrack = join(exportFolder, aacName)
   const openDialog = dialog.showOpenDialog
-  dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [exportFolder] })
+  dialog.showOpenDialog = async () => {
+    // Later changes in the page must not change which tags belong to the captured source.
+    await online.executeJavaScript('navigator.mediaSession.metadata = new MediaMetadata({ title: "Следующий трек" }); void 0')
+    return { canceled: false, filePaths: [exportFolder] }
+  }
   try {
     assert.equal(await run('window.vkMusic.saveVkTrack()'), 'saved')
-    assert.deepEqual(readFileSync(exportedTrack), mp3)
+    const { common } = await parseFile(mp3File)
+    assert.deepEqual([common.title, common.artist, common.album], [mp3Metadata.title, mp3Metadata.artist, undefined])
+    assert.equal(common.picture[0].format, 'image/png')
+
+    await online.executeJavaScript(`(async () => {
+      const manifest = await fetch(${JSON.stringify(manifestUrl)}, { credentials: 'omit' })
+      if (!manifest.ok) throw new Error('Synthetic manifest was unavailable.')
+      await manifest.text()
+      navigator.mediaSession.metadata = new MediaMetadata(${JSON.stringify(aacMetadata)})
+      const player = document.createElement('div')
+      player.className = 'ModernAudioPlayer'
+      player.textContent = ${JSON.stringify(aacMetadata.title + ' ' + aacMetadata.artist)}
+      const cover = document.createElement('div')
+      cover.className = 'audio_page_player__cover'
+      cover.style.cssText = 'width: 16px; height: 16px; background-image: url(${coverUrl})'
+      player.append(cover)
+      document.body.append(player)
+      const track = ${audio}
+      const source = new MediaSource()
+      const opened = new Promise(resolve => source.addEventListener('sourceopen', resolve, { once: true }))
+      track.src = URL.createObjectURL(source)
+      await opened
+      const buffer = source.addSourceBuffer('audio/mp4; codecs="mp4a.40.2"')
+      const loaded = new Promise((resolve, reject) => {
+        buffer.addEventListener('updateend', resolve, { once: true })
+        buffer.addEventListener('error', reject, { once: true })
+      })
+      buffer.appendBuffer(Uint8Array.from(atob(${JSON.stringify(fragmented.toString('base64'))}), char => char.charCodeAt(0)))
+      await loaded
+      source.endOfStream()
+      await track.play()
+    })()`, true)
+    assert.equal(await run('window.vkMusic.saveVkTrack()'), 'saved')
+    const { common: aacTags } = await parseFile(exportedTrack)
+    assert.deepEqual([aacTags.title, aacTags.artist, aacTags.album], [aacMetadata.title, aacMetadata.artist, undefined])
+    assert.equal(aacTags.picture[0].format, 'image/png')
+    await useDirectTrack()
+    await online.executeJavaScript('navigator.mediaSession.metadata = null; void 0')
+    assert.equal(await run('window.vkMusic.saveVkTrack()'), 'saved-with-incomplete-metadata')
+    assert.deepEqual(readFileSync(join(exportFolder, 'VK Music.mp3')), mp3)
+    await useDirectTrack()
   } finally {
     dialog.showOpenDialog = openDialog
   }
@@ -136,8 +241,8 @@ export async function checkPlayback(window, sample) {
   await waitUntil(() => !onlineView.getVisible())
   dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [exportedTrack] })
   try {
-    await run('document.querySelector("main section:not([hidden]) button").click()')
-    await waitUntil(() => run('document.querySelector("footer")?.textContent.includes("VK Music.mp3")'))
+    await run('Array.from(document.querySelectorAll("main section:not([hidden]) button")).find(button => button.textContent === "Выбрать локальный трек").click()')
+    await waitUntil(() => run(`document.querySelector('footer')?.textContent.includes(${JSON.stringify(aacName)})`))
   } finally {
     dialog.showOpenDialog = openDialog
   }
@@ -148,6 +253,8 @@ export async function checkPlayback(window, sample) {
   assert.equal(local.isAudioMuted(), false)
   await run(`${audio}.play()`)
   await waitUntil(() => local.isCurrentlyAudible())
+  await run(`(() => { ${audio}.currentTime = 0.8 })()`)
+  await waitUntil(() => run(`!${audio}.seeking && ${audio}.currentTime >= 0.79`))
 
   await navigate(0)
   await waitUntil(() => onlineView.getVisible())

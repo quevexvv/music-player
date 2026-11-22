@@ -4,7 +4,9 @@ import { localTrackChannel } from '../../shared/local-track'
 import type { LocalTrackRegistration } from '../library/local-track'
 import { validateAppSender } from './app-sender'
 
-export function registerLocalTrack(window: BrowserWindow, rendererUrl: string, tracks: LocalTrackRegistration): void {
+export function registerLocalTrack(
+  window: BrowserWindow, rendererUrl: string, tracks: LocalTrackRegistration, onSelect: () => void,
+): void {
   let selecting = false
   ipcMain.handle(localTrackChannel, async (event, ...args: unknown[]) => {
     validateAppSender(event, window, rendererUrl)
@@ -20,7 +22,9 @@ export function registerLocalTrack(window: BrowserWindow, rendererUrl: string, t
         filters: [{ name: 'Аудио', extensions: ['m4a', 'mp3'] }],
       })
       if (result.canceled || !result.filePaths[0]) return tracks.current()
-      return await tracks.select(result.filePaths[0])
+      const selected = await tracks.select(result.filePaths[0])
+      if (selected?.url) onSelect()
+      return selected
     } catch {
       throw new Error('Could not register the local audio file.')
     } finally {

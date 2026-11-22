@@ -1,4 +1,3 @@
-import type { Dispatch, SetStateAction } from 'react'
 import type { Theme } from './theme'
 import { defaultTheme } from './theme'
 import styles from './appearance.module.css'
@@ -10,7 +9,7 @@ const copy = {
   reset: 'Сбросить цвета',
 }
 
-export function AppearanceSettings({ theme, onChange }: { theme: Theme, onChange: Dispatch<SetStateAction<Theme>> }) {
+export function AppearanceSettings({ theme, onChange }: { theme: Theme, onChange: (theme: Theme) => void }) {
   return (
     <section className={styles.appearance} aria-labelledby="appearance-heading">
       <h2 id="appearance-heading">{copy.title}</h2>
@@ -20,7 +19,7 @@ export function AppearanceSettings({ theme, onChange }: { theme: Theme, onChange
             <span>{copy[key]}</span>
             <input type="color" value={theme[key]} onChange={event => {
               const value = event.currentTarget.value
-              onChange(previous => ({ ...previous, [key]: value }))
+              onChange({ ...theme, [key]: value })
             }} />
           </label>
         ))}

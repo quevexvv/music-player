@@ -1,6 +1,8 @@
 import { contextBridge, ipcRenderer } from 'electron'
+import { appearanceChannel } from '../shared/appearance'
+import { libraryChangedChannel, libraryChannel } from '../shared/library'
 import { localTrackChannel } from '../shared/local-track'
-import { vkMusicChannel, vkSaveChannel, vkViewChannel } from '../shared/vk-view'
+import { vkAddTrackChannel, vkMusicChannel, vkSaveChannel, vkViewChannel } from '../shared/vk-view'
 import { stopLocalPlaybackChannel } from '../shared/app-bridge'
 import type { AppBridge } from '../shared/app-bridge'
 
@@ -18,6 +20,14 @@ if (process.isMainFrame) {
 }
 
 const bridge: AppBridge = {
+  getAppearance: () => ipcRenderer.invoke(appearanceChannel, 'get'),
+  saveAppearance: (theme, migrate = false) => ipcRenderer.invoke(appearanceChannel, migrate ? 'migrate' : 'set', theme),
+  commandLibrary: (command) => ipcRenderer.invoke(libraryChannel, command),
+  onLibraryChanged(handler) {
+    const listener = () => handler()
+    ipcRenderer.on(libraryChangedChannel, listener)
+    return () => { ipcRenderer.removeListener(libraryChangedChannel, listener) }
+  },
   onStopLocalPlayback(handler) {
     stopLocalPlayback = handler
     return () => {
@@ -27,6 +37,7 @@ const bridge: AppBridge = {
   commandLocalTrack: (command) => ipcRenderer.invoke(localTrackChannel, command),
   commandVkMusic: (command) => ipcRenderer.invoke(vkMusicChannel, command),
   saveVkTrack: () => ipcRenderer.invoke(vkSaveChannel),
+  addVkTrack: () => ipcRenderer.invoke(vkAddTrackChannel),
   commandVkView: (command) => ipcRenderer.invoke(vkViewChannel, command),
 }
 

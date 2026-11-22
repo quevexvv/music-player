@@ -77,15 +77,19 @@ function observeSource() {
       }
       if (type === 0x6d646174) {
         if (decodeTime === undefined) throw new Error('Missing MP4 decode time.')
-        const samples: number[][] = []
-        for (const fraction of [1 / 3, 2 / 3]) {
-          const start = offset + Math.floor(size * fraction)
-          if (start < offset + 8 || start + 64 > end) continue
-          const sample = Array.from(bytes.subarray(start, start + 64))
-          if (new Set(sample).size >= 24 && !samples.some(prior =>
-            prior.every((value, index) => value === sample[index]))) samples.push(sample)
+        const samples: { start: number; bytes: number[] }[] = []
+        const first = offset + 8
+        const last = end - 64
+        const positions = last - first < 128 ? [0, 1] : [1 / 3, 2 / 3, 0, 1, 1 / 2]
+        for (const fraction of positions) {
+          if (last < first || samples.length === 2) break
+          const start = first + Math.floor((last - first) * fraction)
+          if (samples.some(sample => Math.abs(sample.start - start) < 64)) continue
+          const fingerprint = Array.from(bytes.subarray(start, start + 64))
+          if (new Set(fingerprint).size >= 24 && !samples.some(sample =>
+            sample.bytes.every((value, index) => value === fingerprint[index]))) samples.push({ start, bytes: fingerprint })
         }
-        fragments.push({ decodeTime, samples })
+        fragments.push({ decodeTime, samples: samples.map(sample => sample.bytes) })
         decodeTime = undefined
       }
       offset = end
@@ -99,15 +103,20 @@ function observeSource() {
     return Array.from({ length: times.length }, (_, index) => [times.start(index), times.end(index)])
   }
 
-  function extendedRange(before: [number, number][], after: [number, number][]) {
-    const last = after.at(-1)
-    if (!last || (after.length !== before.length && after.length !== before.length + 1)) return null
-    for (let index = 0; index < after.length - 1; index++) {
-      if (before[index]?.[0] !== after[index][0] || before[index]?.[1] !== after[index][1]) return null
+  function extendedRange(before: [number, number][], after: [number, number][], start: number) {
+    const uncovered: [number, number][] = []
+    for (const [first, end] of after) {
+      let cursor = first
+      for (const [oldFirst, oldEnd] of before) {
+        if (oldEnd <= cursor) continue
+        if (oldFirst >= end) break
+        if (oldFirst > cursor) uncovered.push([cursor, oldFirst])
+        cursor = Math.max(cursor, oldEnd)
+      }
+      if (end > cursor) uncovered.push([cursor, end])
     }
-    if (after.length > before.length) return last
-    const previous = before[before.length - 1]
-    return last[0] === previous[0] && last[1] > previous[1] ? [previous[1], last[1]] : null
+    const matches = uncovered.filter(([first, end]) => Math.abs(first - start) <= 0.05 && start < end)
+    return matches.length === 1 ? matches[0] : undefined
   }
 
   HTMLMediaElement.prototype.play = function (...args) {
@@ -163,6 +172,7 @@ function observeSource() {
       const before = ranges(this)
       const { header, scale, fragments } = inspectAppend(data)
       const timestampOffset = this.timestampOffset
+      const windowStart = this.appendWindowStart
       const segments = this.mode === 'segments'
       this.addEventListener('updateend', () => listeners.abort(), { once: true, signal: listeners.signal })
       this.addEventListener('update', event => {
@@ -174,10 +184,9 @@ function observeSource() {
             source.scale = scale
           }
           if (!fragments.length) return
-          const interval = extendedRange(before, ranges(this))
           const timescale = source.scale
-          if (!interval || !timescale) {
-            source.rejectedAppend = interval ? 'append-layout' : 'append-range'
+          if (!timescale) {
+            source.rejectedAppend = 'append-layout'
             source.evidence = []
             return
           }
@@ -185,9 +194,13 @@ function observeSource() {
           const offset = segments ? timestampOffset : this.timestampOffset
           const starts = fragments.map(({ decodeTime }) => decodeTime / timescale + offset)
           const firstStart = starts[0]
-          if (Math.abs(firstStart - interval[0]) > 0.05 ||
-            starts.some((start, index) => !Number.isFinite(start) ||
-              (index > 0 && (start <= Math.max(interval[0], starts[index - 1]) || start >= interval[1])))) {
+          const interval = extendedRange(before, ranges(this), Math.max(firstStart, windowStart))
+          if (!interval) {
+            source.rejectedAppend = 'append-range'
+            source.evidence = []
+            return
+          }
+          if (starts.some((start, index) => !Number.isFinite(start) || (index > 0 && start <= starts[index - 1]))) {
             source.rejectedAppend = 'append-timing'
             source.evidence = []
             return
@@ -198,14 +211,12 @@ function observeSource() {
           source.rejectedAppend = undefined
           fragments.forEach(({ samples }, index) => {
             if (samples.length < 2) return
-            source.evidence.push({
-              start: index === 0 ? interval[0] : starts[index],
-              end: starts[index + 1] ?? interval[1],
-              samples,
-              header: source.header,
-            })
+            // A single append can also include fragments clipped out by the browser's append window.
+            const start = index === 0 ? interval[0] : Math.max(interval[0], starts[index])
+            const end = Math.min(interval[1], starts[index + 1] ?? interval[1])
+            if (end > start) source.evidence.push({ start, end, samples, header: source.header })
           })
-          if (source.evidence.length > 64) source.evidence = source.evidence.slice(-64)
+          if (source.evidence.length > 256) source.evidence = source.evidence.slice(-256)
         } catch {
           source.rejectedAppend = 'append-layout'
           source.evidence = []
@@ -216,6 +227,62 @@ function observeSource() {
       source.evidence = []
       source.header = undefined
       source.scale = undefined
+    }
+  }
+
+  function playerArtwork(title: string, artist: string): string[] {
+    const urls: string[] = []
+    const names = [title, artist].map(text => text.replace(/\s+/g, ' ').trim().toLocaleLowerCase('ru'))
+    if (names.some(name => !name)) return urls
+    const known = document.querySelectorAll(
+      '.audio_page_player, .audio_page_player2, .top_audio_player, [data-testid="AudioPagePlayer"], [data-testid="TopAudioPlayer"]',
+    )
+    const candidates = document.querySelectorAll(
+      '[class*="player" i], [data-testid*="player" i], [id*="player" i]',
+    )
+    for (const player of new Set([...known, ...Array.from(candidates).slice(0, 96)])) {
+      const text = player.textContent?.replace(/\s+/g, ' ').toLocaleLowerCase('ru')
+      if (!player.getClientRects().length || !text || text.length > 1000 || names.some(name => !text.includes(name))) continue
+      const covers = player.querySelectorAll<HTMLElement>(
+        'img, [class*="cover" i], [data-testid*="cover" i], [class*="thumb" i], [data-testid*="artwork" i]',
+      )
+      // An unlabelled player root needs one suitable thumbnail to avoid picking a list or avatar.
+      const visible = Array.from(covers).filter((cover) => {
+        const { width, height } = cover.getBoundingClientRect()
+        return width >= 16 && height >= 16 && width <= 256 && height <= 256 && width / height >= 0.8 && width / height <= 1.25
+      })
+      const scoped = new Set<string>()
+      for (const cover of visible.slice(0, 16)) {
+        const image = cover instanceof HTMLImageElement ? cover : cover.querySelector('img')
+        const background = /^url\(["']?(.*?)["']?\)$/.exec(getComputedStyle(cover).backgroundImage)?.[1]
+        const url = image?.currentSrc || background
+        if (url) scoped.add(url)
+      }
+      if (scoped.size === 1) {
+        const url = scoped.values().next().value
+        if (url && !urls.includes(url)) urls.push(url)
+      }
+      if (urls.length >= 4) return urls
+    }
+    return urls
+  }
+
+  function readMediaMetadata() {
+    try {
+      const session = navigator.mediaSession?.metadata
+      if (!session) return
+      const artwork = session.artwork.slice(0, 4).map(({ src }) => src)
+      if (artwork.length < 4) artwork.push(...playerArtwork(session.title, session.artist))
+      let dataBudget = 2_800_000
+      const urls = [...new Set(artwork)].filter(src => {
+        if (!src.startsWith('data:')) return src.length <= 4096
+        if (src.length > dataBudget) return false
+        dataBudget -= src.length
+        return true
+      })
+      return { title: session.title.slice(0, 512), artist: session.artist.slice(0, 512), artwork: urls.slice(0, 4) }
+    } catch {
+      // Metadata is optional and cannot prevent capture of the audio source.
     }
   }
 
@@ -232,7 +299,7 @@ function observeSource() {
         if (player.srcObject) return 'src-object'
         const url = URL.parse(player.currentSrc)
         if (player instanceof HTMLAudioElement && url?.protocol === 'https:') return {
-          directUrl: url.href,
+          directUrl: url.href, metadata: readMediaMetadata(),
           duration: Number.isFinite(player.duration) ? player.duration : null,
         }
         if (url?.protocol === 'blob:') return 'untracked-blob'
@@ -241,9 +308,13 @@ function observeSource() {
       if (source.ambiguous) return 'ambiguous-buffer'
       if (source.buffer.updating) return 'buffer-updating'
       const time = active[0].currentTime
-      if (!ranges(source.buffer).some(([start, end]) => start <= time && time < end)) return 'outside-buffer'
+      const buffered = ranges(source.buffer)
+      if (!buffered.some(([start, end]) => start <= time && time < end)) return 'outside-buffer'
       const selection = source.evidence.filter(({ start, end }) => start <= time && time < end)
-      if (selection.length !== 1) return source.rejectedAppend ?? 'no-fragment-evidence'
+      if (selection.length !== 1) return {
+        failure: source.rejectedAppend ?? 'no-fragment-evidence',
+        fragments: source.evidence.length, matches: selection.length, ranges: buffered.length,
+      }
       const current = selection[0]
       const adjacent = source.evidence.find(item => item.header === current.header && item.start === current.end) ??
         source.evidence.find(item => item.header === current.header && item.end === current.start)
@@ -253,6 +324,7 @@ function observeSource() {
       return {
         samples: samples.map(bytes => ({ bytes: bytes.slice(), header: header ? 0 : -1 })),
         headers: header ? [header.slice()] : [],
+        metadata: readMediaMetadata(),
         duration: Number.isFinite(active[0].duration) ? active[0].duration : null,
       }
     },

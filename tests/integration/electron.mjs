@@ -5,7 +5,9 @@ import { realpathSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, URL } from 'node:url'
 import { BrowserWindow, session } from 'electron'
+import { checkLibrary } from './library.mjs'
 import { checkPlayback, createTestTone } from './playback.mjs'
+import { checkVkMix } from './vk-mix.mjs'
 import { checkVkSource } from './vk-source.mjs'
 
 const id = randomUUID()
@@ -54,6 +56,10 @@ export async function checkIntegration(window) {
       otherRenderer.webContents.executeJavaScript('window.vkMusic.commandLocalTrack("current")'),
       /Invalid application command sender/,
     )
+    await assert.rejects(
+      otherRenderer.webContents.executeJavaScript('window.vkMusic.commandLibrary({ type: "state" })'),
+      /Invalid application command sender/,
+    )
     assert.equal(await isolatedVk.webContents.executeJavaScript(
       'typeof window.vkMusic === "undefined" && typeof window.require === "undefined" && typeof window.process === "undefined"',
     ), true)
@@ -71,6 +77,7 @@ export async function checkIntegration(window) {
     `, true)
     assert.equal(directSource?.directUrl, 'https://synthetic.okcdn.ru/tone.wav')
     assert.ok(directSource.duration > 0)
+    await checkVkMix(isolatedVk.webContents)
     await isolatedVk.loadURL('https://vk.com/')
     await isolatedVk.webContents.executeJavaScript('history.pushState(null, "", "/audio"); void 0')
     await checkVkSource(isolatedVk.webContents)
@@ -102,4 +109,5 @@ export async function checkIntegration(window) {
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
     return ${readAccent}
   })()`), '#bed9c8')
+  await checkLibrary(window)
 }

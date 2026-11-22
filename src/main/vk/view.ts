@@ -3,15 +3,19 @@ import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { app, dialog, session, WebContentsView } from 'electron'
 import type { BrowserWindow, Session } from 'electron'
-import { vkCaptureFailures, vkReadTrack } from '../../shared/vk-music'
+import { vkAddCurrentTrack, vkCaptureFailures, vkReadTrack } from '../../shared/vk-music'
 import type { VkMusicCommand, VkMusicResult } from '../../shared/vk-music'
-import type { VkSaveResult, VkSessionMode, VkSessionNotice } from '../../shared/vk-view'
+import { vkAddTrackFailures, vkAddTrackResults } from '../../shared/vk-view'
+import type { VkAddTrackResult, VkSaveResult, VkSessionMode, VkSessionNotice } from '../../shared/vk-view'
+import { decodeWebp } from './artwork'
 import { mediaUrl } from './dash'
 import { audioCdnDomains, directAudioUrl, readDirectTrack } from './direct-audio'
 import { commandVkMusic, requestVkPage } from './music'
 import { isAllowedVkNavigation, isVkMusicPage, vkMusicUrl } from './navigation'
+import type { TrackResolutionStats } from './save-track'
 import { publishTrack, readSnapshot, resolveDirectTrack, resolveTrack } from './save-track'
 import { getVkSessionMode } from './session-protection'
+import { prepareTrackExport } from './track-metadata'
 
 const vkToolbarHeight = 112
 const savedPartition = 'vk-protected'
@@ -40,6 +44,7 @@ export class VkView {
   private readonly directRedirects = new Map<number, string>()
   private readonly mediaDiagnostics = new Set<string>()
   private readonly diagnoseMedia = !app.isPackaged && Boolean(process.env.ELECTRON_RENDERER_URL)
+  private readonly mixDiagnostics = new Set<string>()
   private page = new AbortController()
 
   constructor(private readonly window: BrowserWindow) {
@@ -162,8 +167,30 @@ export class VkView {
     return this.mode
   }
 
-  music(command: VkMusicCommand): Promise<VkMusicResult> {
-    return commandVkMusic(this.view?.webContents, command)
+  async music(command: VkMusicCommand): Promise<VkMusicResult> {
+    const result = await commandVkMusic(this.view?.webContents, command)
+    if (this.diagnoseMedia && result.failure && result.probe) {
+      const { scopes, controls, labelled, icons, kinds } = result.probe
+      const line = `[VK mix] command=${command} failure=${result.failure} scopes=${scopes} controls=${controls} labelled=${labelled} icons=${icons} kinds=${kinds.join(',') || 'none'}`
+      if (!this.mixDiagnostics.has(line)) {
+        if (this.mixDiagnostics.size >= 16) this.mixDiagnostics.clear()
+        this.mixDiagnostics.add(line)
+        console.info(line)
+      }
+    }
+    return result
+  }
+
+  async addTrack(): Promise<VkAddTrackResult> {
+    if (!this.visible || !this.view) return 'unavailable'
+    const signal = this.page.signal
+    const reply = await requestVkPage(this.view.webContents, vkAddCurrentTrack)
+    if (signal.aborted) return 'unconfirmed'
+    if (this.diagnoseMedia && reply && typeof reply === 'object' && 'failure' in reply) {
+      const failure = vkAddTrackFailures.find(reason => reason === reply.failure)
+      if (failure) console.info(`[VK add] failure=${failure}`)
+    }
+    return vkAddTrackResults.find(result => result === reply) ?? 'unavailable'
   }
 
   async saveTrack(): Promise<VkSaveResult> {
@@ -180,12 +207,18 @@ export class VkView {
       : snapshot && manifests.length ? { format: 'm4a', snapshot } as const : null
     if (!source || signal.aborted) {
       if (this.diagnoseMedia) {
-        const reason = vkCaptureFailures.find(code => code === capture)
+        const evidence = capture && typeof capture === 'object' && 'failure' in capture ? capture as Record<string, unknown> : undefined
+        const reason = vkCaptureFailures.find(code => code === (evidence?.failure ?? capture))
         const status = direct ? 'direct-unobserved' : snapshot ? 'ready'
           : capture && typeof capture === 'object' && 'directUrl' in capture ? 'direct-unsupported'
           : reason ?? (capture === undefined ? 'no-reply' : 'invalid-snapshot')
         const media = [...this.mediaDiagnostics].sort().join(',') || 'none'
-        console.info(`[VK save] source=${status} manifests=${manifests.length} media=${media} aborted=${signal.aborted}`)
+        const count = (key: string) => {
+          const value = evidence?.[key]
+          return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 256 ? value : '-'
+        }
+        const detail = reason && evidence ? ` fragments=${count('fragments')} matches=${count('matches')} ranges=${count('ranges')}` : ''
+        console.info(`[VK save] source=${status} manifests=${manifests.length} media=${media} aborted=${signal.aborted}${detail}`)
       }
       return 'unavailable'
     }
@@ -197,7 +230,9 @@ export class VkView {
     if (canceled || !filePaths[0]) return 'canceled'
     signal.throwIfAborted()
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(45_000)])
-    const stats = this.diagnoseMedia ? { manifestsRead: 0, audioReplies: 0, matched: 0 } : undefined
+    const stats: TrackResolutionStats | undefined = this.diagnoseMedia
+      ? { manifestsRead: 0, durationSkipped: 0, representationRequests: 0, rejected: new Set(), audioReplies: 0, matched: 0 }
+      : undefined
     const request = browserSession.fetch.bind(browserSession)
     const audio = await (source.format === 'mp3'
       ? resolveDirectTrack(request, source.direct, source.observed.url, deadline, source.observed.length)
@@ -208,19 +243,28 @@ export class VkView {
       })
     if (!audio) {
       if (stats && source.format === 'mp3') {
-        console.info('[VK save] stage=resolve format=mp3')
+        console.info('[VK save] stage=resolve format=mp3 matched=no')
       } else if (stats) {
-        console.info(`[VK save] stage=resolve manifestsRead=${stats.manifestsRead} audioReplies=${stats.audioReplies} matched=${stats.matched}`)
+        console.info(`[VK save] stage=resolve manifestsRead=${stats.manifestsRead} durationSkipped=${stats.durationSkipped} representationRequests=${stats.representationRequests} audioReplies=${stats.audioReplies} matched=${stats.matched} rejected=${[...stats.rejected].join(',') || 'none'}`)
       }
       return 'unavailable'
     }
     try {
-      await publishTrack(filePaths[0], audio, deadline, source.format)
+      const artworkStats = this.diagnoseMedia
+        ? { candidates: 0, attempted: 0, received: 0, usable: false, written: false } : undefined
+      const prepared = await prepareTrackExport(audio, source.format, capture, request, deadline,
+        (cover) => decodeWebp(this.window.webContents, cover), artworkStats)
+      if (artworkStats) {
+        const { candidates, attempted, received, usable, written } = artworkStats
+        console.info(`[VK save] stage=artwork candidates=${candidates} attempted=${attempted} received=${received} usable=${usable} written=${written} present=${prepared.artwork}`)
+      }
+      await publishTrack(filePaths[0], prepared.audio, deadline, source.format, prepared.stem)
+      if (prepared.incomplete) return 'saved-with-incomplete-metadata'
+      return prepared.artwork ? 'saved' : 'saved-without-artwork'
     } catch (error) {
       if (this.diagnoseMedia) console.info('[VK save] stage=write')
       throw error
     }
-    return 'saved'
   }
 
   private resetMedia(): void {
@@ -228,6 +272,7 @@ export class VkView {
     this.directAudio.clear()
     this.directRedirects.clear()
     this.mediaDiagnostics.clear()
+    this.mixDiagnostics.clear()
     this.page.abort()
     this.page = new AbortController()
   }
@@ -302,7 +347,7 @@ export class VkView {
       if (this.diagnoseMedia) {
         const kind = diagnosticMedia.get(mime ?? '') ?? (response.resourceType === 'media' ? 'other-media' : undefined)
         if (kind) {
-          const origin = isMediaCdn ? 'okcdn' : 'other'
+          const origin = isMediaCdn ? 'cdn' : 'other'
           const owner = response.webContentsId === undefined ? '-unattributed' : ''
           this.mediaDiagnostics.add(`${kind}-${origin}${owner}`)
         }

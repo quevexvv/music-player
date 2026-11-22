@@ -1,0 +1,128 @@
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { MessageChannelMain } from 'electron'
+
+async function command(contents, command) {
+  const { port1, port2 } = new MessageChannelMain()
+  const deadline = Date.now() + 3000
+  try {
+    const reply = once(port1, 'message', { signal: globalThis.AbortSignal.timeout(3000) })
+    port1.start()
+    contents.mainFrame.postMessage('vk-music:page-request', {
+      command, origin: 'https://vk.com', deadline,
+    }, [port2])
+    const [message] = await reply
+    return message.data
+  } finally {
+    port1.close()
+  }
+}
+
+export async function checkVkMix(contents) {
+  await contents.executeJavaScript(`
+    document.body.innerHTML = \`
+      <button id="regular" aria-label="Воспроизвести"></button>
+      <button id="hidden" style="visibility: hidden" data-testid="AudioStreamMix_TogglePlayingAction"></button>
+      <div id="mix" role="button" tabindex="0" aria-label="Слушать VK Микс">♪</div>
+      <span id="settings-label">Настройки VK Микса</span>
+      <button id="settings" aria-labelledby="settings-label">⚙</button>
+    \`
+    document.getElementById('mix').addEventListener('click', (event) => {
+      const button = event.currentTarget
+      const playing = button.getAttribute('aria-pressed') === 'true'
+      button.setAttribute('aria-pressed', String(!playing))
+      button.setAttribute('aria-label', playing ? 'Слушать VK Микс' : 'Приостановить VK Микс')
+    })
+    for (const id of ['regular', 'hidden', 'settings']) {
+      document.getElementById(id).addEventListener('click', (event) => { event.currentTarget.dataset.clicked = 'true' })
+    }
+  `)
+
+  assert.equal((await command(contents, 'inspect')).state.mix, 'paused')
+  assert.equal((await command(contents, 'toggle-mix')).dispatched, true)
+  assert.equal((await command(contents, 'inspect')).state.mix, 'playing')
+  assert.equal((await command(contents, 'toggle-mix')).dispatched, true)
+  assert.equal((await command(contents, 'inspect')).state.mix, 'paused')
+  assert.equal((await command(contents, 'open-mix-settings')).dispatched, true)
+  assert.deepEqual(await contents.executeJavaScript(
+    "['regular', 'hidden', 'settings'].map(id => document.getElementById(id).dataset.clicked ?? null)",
+  ), [null, null, 'true'])
+
+  await contents.executeJavaScript(`
+    document.body.innerHTML = \`
+      <button id="regular" aria-label="Воспроизвести"></button>
+      <nav>VK Микс</nav>
+      <article id="mix-tile">
+        <div id="mix" tabindex="0" aria-label="Воспроизвести"></div>
+        <div>
+          <h2>Слушать VK Микс</h2>
+          <p>Музыкальные рекомендации для вас</p>
+        </div>
+        <button id="tile-settings" aria-label="Настроить рекомендации"><svg width="18" height="18"></svg></button>
+      </article>
+    \`
+    document.getElementById('mix').addEventListener('click', (event) => {
+      const control = event.currentTarget
+      const playing = control.getAttribute('aria-label') === 'Пауза'
+      control.setAttribute('aria-label', playing ? 'Воспроизвести' : 'Пауза')
+      document.querySelector('h2').textContent = playing ? 'Слушать VK Микс' : 'VK Микс'
+    })
+    for (const id of ['regular', 'tile-settings']) {
+      document.getElementById(id).addEventListener('click', (event) => {
+        event.currentTarget.dataset.clicked = 'true'
+      })
+    }
+  `)
+  assert.equal((await command(contents, 'toggle-mix')).dispatched, true)
+  assert.equal((await command(contents, 'inspect')).state.mix, 'playing')
+  assert.equal((await command(contents, 'toggle-mix')).dispatched, true)
+  assert.equal((await command(contents, 'inspect')).state.mix, 'paused')
+  assert.equal(await contents.executeJavaScript("document.getElementById('regular').dataset.clicked ?? null"), null)
+  assert.equal((await command(contents, 'open-mix-settings')).dispatched, true)
+  assert.equal(await contents.executeJavaScript("document.getElementById('tile-settings').dataset.clicked"), 'true')
+  await contents.executeJavaScript("document.getElementById('mix').remove()")
+  const unavailable = await command(contents, 'toggle-mix')
+  assert.equal(unavailable.failure, 'tile-without-control')
+  assert.deepEqual(unavailable.probe.kinds, ['settings'])
+
+  await contents.executeJavaScript(`
+    const tile = document.getElementById('mix-tile')
+    const play = document.createElement('button')
+    play.setAttribute('aria-label', 'Воспроизвести')
+    tile.prepend(play)
+    const settings = document.getElementById('tile-settings')
+    const panel = document.createElement('div')
+    panel.innerHTML = '<button id="apply-mix">Применить</button>'
+    panel.hidden = true
+    document.body.append(panel)
+    const open = () => { panel.hidden = false }
+    settings.addEventListener('click', open)
+    panel.firstElementChild.addEventListener('click', () => {
+      panel.hidden = true
+      const obsoleteDescription = tile.querySelector('p')
+      document.body.append(obsoleteDescription)
+      const selection = document.createElement('div')
+      const configured = document.createElement('button')
+      configured.id = 'configured-mix'
+      configured.textContent = 'Грустно'
+      configured.addEventListener('click', open)
+      const dismiss = document.createElement('button')
+      dismiss.setAttribute('aria-label', 'Убрать настройку')
+      dismiss.addEventListener('click', () => { selection.dataset.cleared = 'true' })
+      selection.replaceChildren(configured, dismiss)
+      settings.replaceWith(selection)
+    })
+  `)
+  assert.equal((await command(contents, 'open-mix-settings')).dispatched, true)
+  assert.equal(await contents.executeJavaScript('!document.getElementById("apply-mix").parentElement.hidden'), true)
+  await contents.executeJavaScript('document.getElementById("apply-mix").click()')
+  for (const label of ['Грустно', 'Музыка на русском', 'Something new']) {
+    await contents.executeJavaScript(`
+      document.getElementById('configured-mix').textContent = ${JSON.stringify(label)}
+      document.getElementById('apply-mix').parentElement.hidden = true
+    `)
+    assert.equal((await command(contents, 'open-mix-settings')).dispatched, true, label)
+    assert.equal(await contents.executeJavaScript('!document.getElementById("apply-mix").parentElement.hidden'), true)
+    assert.equal(await contents.executeJavaScript('Boolean(document.querySelector("[data-cleared]"))'), false)
+  }
+}

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { link, open, realpath, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fetchMedia, mediaUrl, readManifest } from './dash'
-import type { MediaRequest } from './dash'
+import type { MediaRejection, MediaRequest } from './dash'
 import { isCompleteMp3 } from './direct-audio'
 import type { DirectTrack } from './direct-audio'
 import { completeM4a } from './m4a'
@@ -20,6 +20,9 @@ interface TrackSnapshot {
 
 export interface TrackResolutionStats {
   manifestsRead: number
+  durationSkipped: number
+  representationRequests: number
+  rejected: Set<MediaRejection>
   audioReplies: number
   matched: number
 }
@@ -68,15 +71,23 @@ export async function resolveTrack(
     const manifest = readManifest(bytes.toString('utf8'), address)
     if (!manifest) continue
     if (stats) stats.manifestsRead++
-    if (snapshot.duration !== null && Math.abs(manifest.duration - snapshot.duration) > 0.5) continue
+    const durationDiffers = snapshot.duration !== null && Math.abs(manifest.duration - snapshot.duration) > 0.5
+    // A shared MSE timeline can report more than one track's duration.
+    if (durationDiffers && snapshot.samples.length < 4) {
+      if (stats) stats.durationSkipped++
+      continue
+    }
 
     const covered = new Set<Sample>()
     let file: Buffer | null = null
     for (const representation of manifest.representations) {
-      const audio = await readCandidate(request, representation, 'audio/mp4', signal)
+      if (stats) stats.representationRequests++
+      const audio = await readCandidate(request, representation, 'audio/mp4', signal, undefined,
+        (reason) => stats?.rejected.add(reason))
       if (!audio) continue
       if (stats) stats.audioReplies++
       const hits = snapshot.samples.filter(sample => audio.includes(sample.bytes))
+      if (durationDiffers && hits.length !== snapshot.samples.length) continue
       hits.forEach(sample => covered.add(sample))
       if (!hits.length || file) continue
       const headers = hits.map(sample => snapshot.headers[sample.header])
@@ -109,8 +120,11 @@ export async function resolveDirectTrack(
 }
 
 export async function publishTrack(
-  directory: string, audio: Buffer, signal: AbortSignal, format: 'm4a' | 'mp3' = 'm4a',
+  directory: string, audio: Buffer, signal: AbortSignal, format: 'm4a' | 'mp3' = 'm4a', stem = 'VK Music',
 ): Promise<void> {
+  if (!stem || /[<>:"/\\|?*\p{Cc}]/u.test(stem) || /^[. ]|[. ]$/.test(stem) || Buffer.byteLength(stem) > 181) {
+    throw new Error('Invalid audio file name.')
+  }
   const folder = await realpath(directory)
   const temporary = join(folder, `.vk-music-${randomUUID()}.part`)
   signal.throwIfAborted()
@@ -123,7 +137,7 @@ export async function publishTrack(
     }
     for (let suffix = 1; suffix <= 100; suffix++) {
       signal.throwIfAborted()
-      const output = join(folder, suffix === 1 ? `VK Music.${format}` : `VK Music (${suffix}).${format}`)
+      const output = join(folder, suffix === 1 ? `${stem}.${format}` : `${stem} (${suffix}).${format}`)
       try {
         await link(temporary, output)
         return

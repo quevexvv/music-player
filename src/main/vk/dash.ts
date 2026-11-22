@@ -1,14 +1,17 @@
-import { directAudioUrl } from './direct-audio'
+import { audioAssetDomains, directAudioUrl, matchesDomain } from './direct-audio'
 
 export type MediaRequest = (url: string, options: RequestInit) => Promise<Response>
 
 const manifestLimit = 256 * 1024
+export type MediaRejection = 'request' | 'status' | 'mime' | 'range' | 'length' | 'body'
+
 export const representationLimit = 24 * 1024 * 1024
 
 export function mediaUrl(value: string, base?: string): URL | null {
+  if (value.length > 8192) return null
   const url = URL.parse(value, base)
   if (!url || url.protocol !== 'https:' || url.username || url.password || url.port || url.hash ||
-    !url.hostname.endsWith('.okcdn.ru')) return null
+    !matchesDomain(url.hostname, audioAssetDomains)) return null
   return url
 }
 
@@ -34,39 +37,58 @@ export async function fetchMedia(
   mime: 'application/dash+xml' | 'audio/mp4' | 'audio/mpeg',
   signal: AbortSignal,
   observedLength?: number,
+  rejected?: (reason: MediaRejection) => void,
 ): Promise<Buffer | null> {
   const direct = mime === 'audio/mpeg'
+  const manifest = mime === 'application/dash+xml'
   if (!(direct ? directAudioUrl(url.href) : mediaUrl(url.href))) return null
-  const limit = mime === 'application/dash+xml' ? manifestLimit : representationLimit
+  const limit = manifest ? manifestLimit : representationLimit
   const response = await request(url.href, {
     credentials: 'omit',
     redirect: 'error',
-    ...(direct ? { headers: { Range: 'bytes=0-' } } : {}),
+    ...(!manifest ? { headers: { Range: 'bytes=0-' } } : {}),
     signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]),
+  }).catch((error: unknown) => {
+    rejected?.('request')
+    throw error
   })
-  const length = Number(response.headers.get('content-length'))
+  const declared = response.headers.get('content-length')
+  const length = declared === null ? null : Number(declared)
   const encoding = response.headers.get('content-encoding')?.toLowerCase()
   const encoded = Boolean(encoding && encoding !== 'identity')
   const contentType = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase()
   const range = response.headers.get('content-range')
-  const whole = response.status === 200 && !range ||
-    direct && response.status === 206 && range === `bytes 0-${length - 1}/${length}`
-  if (!whole || contentType !== mime || (observedLength !== undefined && observedLength !== length) ||
-    !response.body || (mime !== 'application/dash+xml' && (encoded || length <= 0)) ||
-    !Number.isSafeInteger(length) || length > limit) {
+  const wholeRange = !manifest && response.status === 206 && length !== null && length > 0 &&
+    range === `bytes 0-${length - 1}/${length}`
+  const matchingType = contentType === mime || (mime === 'audio/mp4' &&
+    (contentType === 'video/mp4' || contentType === 'application/mp4' || contentType === 'application/octet-stream'))
+  let rejection: MediaRejection | undefined
+  if (response.status !== 200 && response.status !== 206) rejection = 'status'
+  else if (!matchingType) rejection = 'mime'
+  else if (!(response.status === 200 && !range) && !wholeRange) rejection = 'range'
+  else if ((observedLength !== undefined && observedLength !== length) || (!manifest && encoded) ||
+    (length !== null && (!Number.isSafeInteger(length) || length <= 0 || length > limit)) ||
+    (direct && length === null)) rejection = 'length'
+  if (rejection || !response.body) {
+    rejected?.(rejection ?? 'body')
     await response.body?.cancel()
     return null
   }
 
   const reader = response.body.getReader()
-  const expected = !encoded && length > 0 ? length : null
+  const expected = !encoded ? length : null
   const destination = Buffer.alloc(expected ?? limit)
   let received = 0
   try {
     for (;;) {
       const { done, value } = await reader.read()
-      if (done) return received && (expected === null || received === expected) ? destination.subarray(0, received) : null
+      if (done) {
+        if (received && (expected === null || received === expected)) return destination.subarray(0, received)
+        rejected?.('length')
+        return null
+      }
       if (received + value.length > destination.length) {
+        rejected?.('length')
         await reader.cancel()
         return null
       }
