@@ -7,7 +7,7 @@ import { useLocalQueue } from '../pages/library/useLocalQueue'
 import type { LocalTrack } from '../../shared/local-track'
 import type { VkMixFailure, VkMusicCommand } from '../../shared/vk-music'
 import type { AppBridge } from '../../shared/app-bridge'
-import type { VkAddTrackResult, VkSaveResult, VkSessionMode, VkViewCommand } from '../../shared/vk-view'
+import type { VkAddTrackResult, VkSaveResult, VkSessionMode, VkTrackMembership, VkViewCommand } from '../../shared/vk-view'
 import { AppearanceSettings } from '../features/appearance/AppearanceSettings'
 import { defaultTheme, readTheme, themeStorageKey, themeTokens } from '../features/appearance/theme'
 import styles from './shell.module.css'
@@ -46,13 +46,16 @@ const copy = {
   savedWithIncompleteMetadata: 'Трек сохранён. Метаданные неполные.',
   saveUnavailable: 'Трек недоступен для сохранения',
   saveFailed: 'Не удалось сохранить трек',
+  trackMembership: 'В моей музыке',
   addTrack: 'Добавить в мою музыку',
-  addingTrack: 'Добавляем…',
+  removeTrack: 'Убрать из моей музыки',
+  changingMembership: 'Обновляем мою музыку…',
   addTrackResult: {
     added: 'Трек добавлен в мою музыку ВКонтакте',
     'already-added': 'Трек уже есть в моей музыке ВКонтакте',
-    unconfirmed: 'ВКонтакте пока не подтвердил добавление трека',
-    unavailable: 'Добавление текущего трека недоступно',
+    removed: 'Трек убран из моей музыки ВКонтакте',
+    unconfirmed: 'ВКонтакте пока не подтвердил изменение',
+    unavailable: 'Действие для текущего трека недоступно',
   },
   localPlayback: 'Локальный трек',
   localUnavailable: 'Файл недоступен.',
@@ -126,6 +129,7 @@ function App() {
   const [saveResult, setSaveResult] = useState<VkSaveResult>()
   const [addingTrack, setAddingTrack] = useState(false)
   const [addTrackResult, setAddTrackResult] = useState<VkAddTrackResult>()
+  const [membership, setMembership] = useState<VkTrackMembership>()
   const [track, setTrack] = useState<LocalTrack | null>(null)
   const [trackPending, setTrackPending] = useState(true)
   const [trackUnavailable, setTrackUnavailable] = useState(false)
@@ -168,6 +172,23 @@ function App() {
       .finally(() => setTrackPending(false))
   }, [])
 
+  useEffect(() => {
+    if (!open || section !== 'online' || addingTrack) return
+    let stopped = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    async function refresh() {
+      const next = await window.vkMusic.getVkTrackMembership().catch(() => undefined)
+      if (stopped) return
+      setMembership(next)
+      timer = setTimeout(() => void refresh(), 1000)
+    }
+    void refresh()
+    return () => {
+      stopped = true
+      clearTimeout(timer)
+    }
+  }, [open, section, addingTrack])
+
   async function changeView(command: ViewAction) {
     const currentRequest = ++request.current
     setMixPending(false)
@@ -175,6 +196,7 @@ function App() {
     setSaveResult(undefined)
     setAddingTrack(false)
     setAddTrackResult(undefined)
+    setMembership(undefined)
     setPlaybackError(false)
     setPending(command)
     if (command === 'open') {
@@ -204,6 +226,7 @@ function App() {
 
   function navigate(next: Section) {
     if ((section === 'online') !== (next === 'online')) {
+      setMembership(undefined)
       void window.vkMusic.commandVkView(next === 'online' ? 'show' : 'hide').catch(() => setError(copy.openError))
     }
     setSection(next)
@@ -272,14 +295,23 @@ function App() {
     }
   }
 
-  async function addTrackToVk() {
+  async function toggleTrackMembership() {
     const viewRequest = request.current
     setAddingTrack(true)
     setSaveResult(undefined)
     setAddTrackResult(undefined)
     try {
-      const result = await window.vkMusic.addVkTrack()
-      if (request.current === viewRequest) setAddTrackResult(result)
+      const current = await window.vkMusic.getVkTrackMembership().catch(() => undefined)
+      if (request.current !== viewRequest) return
+      const result = current?.added
+        ? await window.vkMusic.removeVkTrack(current.trackKey)
+        : await window.vkMusic.addVkTrack()
+      if (request.current !== viewRequest) return
+      const updated = await window.vkMusic.getVkTrackMembership().catch(() => undefined)
+      if (request.current === viewRequest) {
+        setMembership(updated)
+        setAddTrackResult(result)
+      }
     } catch {
       if (request.current === viewRequest) setAddTrackResult('unavailable')
     } finally {
@@ -336,11 +368,14 @@ function App() {
             <button type="button" disabled={!open || !localBlocked || pending !== null || saving || addingTrack} onClick={() => void saveTrack()}>
               {saving ? copy.saving : copy.save}
             </button>
-            <button type="button" disabled={!open || pending !== null || saving || addingTrack} onClick={() => void addTrackToVk()}>
-              {addingTrack ? copy.addingTrack : copy.addTrack}
+            <button type="button" aria-pressed={membership?.added ?? false}
+              title={membership?.added ? copy.removeTrack : copy.addTrack}
+              disabled={!open || pending !== null || saving || addingTrack} onClick={() => void toggleTrackMembership()}>
+              {copy.trackMembership}
             </button>
             <span className={styles.saveStatus} role="status">
-              {playbackError ? copy.closeError : addTrackResult ? copy.addTrackResult[addTrackResult] : saveStatus}
+              {playbackError ? copy.closeError : addingTrack ? copy.changingMembership :
+                addTrackResult ? copy.addTrackResult[addTrackResult] : saveStatus}
             </span>
             {unavailableMix && (
               <span className={styles.saveStatus} role="status">{copy.mixDiagnostic} VKM-{unavailableMix.failure}</span>

@@ -1,7 +1,7 @@
 import { ipcMain } from 'electron'
 import type { BrowserWindow } from 'electron'
 import { vkMusicCommands } from '../../shared/vk-music'
-import { vkAddTrackChannel, vkMusicChannel, vkSaveChannel, vkViewChannel, vkViewCommands } from '../../shared/vk-view'
+import { isVkTrackKey, vkAddTrackChannel, vkMusicChannel, vkSaveChannel, vkViewChannel, vkViewCommands } from '../../shared/vk-view'
 import type { VkViewCommand } from '../../shared/vk-view'
 import type { VkView } from '../vk/view'
 import { PlaybackCoordinator } from '../playback/coordinator'
@@ -77,10 +77,14 @@ export function registerVkView(window: BrowserWindow, rendererUrl: string, view:
 
   ipcMain.handle(vkAddTrackChannel, async (event, ...args: unknown[]) => {
     validateAppSender(event, window, rendererUrl)
-    if (args.length || adding || clearingSession || logoutRequired) return 'unavailable'
+    if (args.length === 1 && args[0] === 'status') {
+      return clearingSession || logoutRequired ? undefined : view.trackMembership()
+    }
+    const trackKey = args.length === 2 && args[0] === 'remove' && isVkTrackKey(args[1]) ? args[1] : undefined
+    if ((args.length && !trackKey) || adding || clearingSession || logoutRequired) return 'unavailable'
     adding = true
     try {
-      return await view.addTrack()
+      return await view.changeTrackMembership(trackKey)
     } finally {
       adding = false
     }

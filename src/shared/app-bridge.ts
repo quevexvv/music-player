@@ -2,7 +2,7 @@ import type { Theme } from './appearance'
 import type { LibraryCommand, LibraryResult } from './library'
 import type { LocalTrack, LocalTrackCommand } from './local-track'
 import type { VkMusicCommand, VkMusicResult } from './vk-music'
-import type { VkAddTrackResult, VkSaveResult, VkSessionMode, VkSessionNotice, VkViewCommand } from './vk-view'
+import type { VkAddTrackResult, VkSaveResult, VkSessionMode, VkSessionNotice, VkTrackMembership, VkViewCommand } from './vk-view'
 
 export const stopLocalPlaybackChannel = 'playback:stop-local'
 export const playbackStopTimeoutMs = 1500
@@ -17,6 +17,8 @@ export interface AppBridge {
   commandVkMusic(command: VkMusicCommand): Promise<VkMusicResult>
   saveVkTrack(): Promise<VkSaveResult>
   addVkTrack(): Promise<VkAddTrackResult>
+  removeVkTrack(trackKey: string): Promise<VkAddTrackResult>
+  getVkTrackMembership(): Promise<VkTrackMembership | undefined>
   commandVkView(command: 'status'): Promise<VkSessionMode>
   commandVkView(command: Exclude<VkViewCommand, 'status'>): Promise<VkSessionNotice | void>
 }

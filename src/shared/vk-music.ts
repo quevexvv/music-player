@@ -3,6 +3,8 @@ export const vkMusicCommands = ['inspect', 'toggle-mix', 'open-mix-settings'] as
 export type VkMusicCommand = typeof vkMusicCommands[number]
 export const vkReadTrack = 'read-track'
 export const vkAddCurrentTrack = 'add-current-track'
+export const vkRemoveCurrentTrack = 'remove-current-track'
+export const vkReadTrackMembership = 'read-track-membership'
 export const vkCaptureFailures = [
   'observer-missing', 'observer-error', 'no-player', 'multiple-players', 'seeking',
   'src-object', 'untracked-blob', 'mse-without-mp4', 'no-source-buffer',
@@ -12,7 +14,8 @@ export const vkCaptureFailures = [
 ] as const
 
 export interface VkPageRequest {
-  command: VkMusicCommand | typeof vkReadTrack | typeof vkAddCurrentTrack
+  command: VkMusicCommand | typeof vkReadTrack | typeof vkAddCurrentTrack | typeof vkRemoveCurrentTrack | typeof vkReadTrackMembership
+  trackKey?: string
   origin: string
   deadline: number
 }

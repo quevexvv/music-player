@@ -3,10 +3,10 @@ import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { app, dialog, session, WebContentsView } from 'electron'
 import type { BrowserWindow, Session } from 'electron'
-import { vkAddCurrentTrack, vkCaptureFailures, vkReadTrack } from '../../shared/vk-music'
+import { vkAddCurrentTrack, vkCaptureFailures, vkReadTrack, vkReadTrackMembership, vkRemoveCurrentTrack } from '../../shared/vk-music'
 import type { VkMusicCommand, VkMusicResult } from '../../shared/vk-music'
-import { vkAddTrackFailures, vkAddTrackResults } from '../../shared/vk-view'
-import type { VkAddTrackResult, VkSaveResult, VkSessionMode, VkSessionNotice } from '../../shared/vk-view'
+import { isVkTrackKey, vkAddTrackFailures, vkAddTrackResults } from '../../shared/vk-view'
+import type { VkAddTrackResult, VkSaveResult, VkSessionMode, VkSessionNotice, VkTrackMembership } from '../../shared/vk-view'
 import { decodeWebp } from './artwork'
 import { mediaUrl } from './dash'
 import { audioCdnDomains, directAudioUrl, readDirectTrack } from './direct-audio'
@@ -181,10 +181,20 @@ export class VkView {
     return result
   }
 
-  async addTrack(): Promise<VkAddTrackResult> {
+  async trackMembership(): Promise<VkTrackMembership | undefined> {
+    if (!this.visible || !this.view) return undefined
+    const signal = this.page.signal
+    const reply = await requestVkPage(this.view.webContents, vkReadTrackMembership)
+    if (signal.aborted || !this.visible || !reply || typeof reply !== 'object') return undefined
+    if ('added' in reply && typeof reply.added === 'boolean' && 'trackKey' in reply && isVkTrackKey(reply.trackKey)) {
+      return { added: reply.added, trackKey: reply.trackKey }
+    }
+  }
+
+  async changeTrackMembership(trackKey?: string): Promise<VkAddTrackResult> {
     if (!this.visible || !this.view) return 'unavailable'
     const signal = this.page.signal
-    const reply = await requestVkPage(this.view.webContents, vkAddCurrentTrack)
+    const reply = await requestVkPage(this.view.webContents, trackKey ? vkRemoveCurrentTrack : vkAddCurrentTrack, trackKey)
     if (signal.aborted) return 'unconfirmed'
     if (this.diagnoseMedia && reply && typeof reply === 'object' && 'failure' in reply) {
       const failure = vkAddTrackFailures.find(reason => reason === reply.failure)

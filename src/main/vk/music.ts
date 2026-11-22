@@ -1,6 +1,6 @@
 import { MessageChannelMain } from 'electron'
 import type { WebContents } from 'electron'
-import { vkMixControlKinds, vkMixPageFailures, vkPageRequestChannel } from '../../shared/vk-music'
+import { vkAddCurrentTrack, vkMixControlKinds, vkMixPageFailures, vkPageRequestChannel, vkRemoveCurrentTrack } from '../../shared/vk-music'
 import type { VkMusicCommand, VkMusicResult, VkMusicState, VkPageRequest } from '../../shared/vk-music'
 import { isVkMusicPage } from './navigation'
 
@@ -15,18 +15,19 @@ const unavailable: VkMusicResult = {
 const playbackStates = new Set<VkMusicState['mix']>(['unavailable', 'paused', 'playing', 'loading', 'ready'])
 const commandTimeoutMs = 3000
 
-export async function requestVkPage(contents: WebContents | undefined, command: VkPageRequest['command']): Promise<unknown> {
+export async function requestVkPage(contents: WebContents | undefined, command: VkPageRequest['command'], trackKey?: string): Promise<unknown> {
   if (!contents || contents.isDestroyed() || !isVkMusicPage(contents.getURL())) {
     return undefined
   }
 
   const frame = contents.mainFrame
   const origin = new URL(contents.getURL()).origin
-  const deadline = Date.now() + commandTimeoutMs
+  const timeoutMs = command === vkAddCurrentTrack || command === vkRemoveCurrentTrack ? 5000 : commandTimeoutMs
+  const deadline = Date.now() + timeoutMs
   const { port1, port2 } = new MessageChannelMain()
   let timer: ReturnType<typeof setTimeout> | undefined
   const timeout = new Promise<undefined>((resolve) => {
-    timer = setTimeout(() => resolve(undefined), commandTimeoutMs)
+    timer = setTimeout(() => resolve(undefined), timeoutMs)
   })
   try {
     const reply = new Promise<unknown>((resolve) => {
@@ -34,7 +35,7 @@ export async function requestVkPage(contents: WebContents | undefined, command: 
       port1.once('close', () => resolve(undefined))
       port1.start()
     })
-    const request: VkPageRequest = { command, origin, deadline }
+    const request: VkPageRequest = { command, origin, deadline, trackKey }
     frame.postMessage(vkPageRequestChannel, request, [port2])
     const result = await Promise.race([reply, timeout])
 

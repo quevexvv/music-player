@@ -8,7 +8,12 @@ export type VkViewCommand = typeof vkViewCommands[number]
 export type VkSessionMode = 'persistent' | 'temporary'
 export type VkSessionNotice = 'saved-session-unavailable'
 export type VkSaveResult = 'saved' | 'saved-with-incomplete-metadata' | 'saved-without-artwork' | 'canceled' | 'unavailable' | 'failed'
-export const vkAddTrackResults = ['added', 'already-added', 'unconfirmed', 'unavailable'] as const
+export const vkAddTrackResults = ['added', 'already-added', 'removed', 'unconfirmed', 'unavailable'] as const
 export type VkAddTrackResult = typeof vkAddTrackResults[number]
+export interface VkTrackMembership { added: boolean; trackKey: string }
+
+export function isVkTrackKey(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value)
+}
 export const vkAddTrackFailures = ['no-current-track', 'no-player', 'track-mismatch', 'no-add-control', 'ambiguous'] as const
 export type VkAddTrackFailure = typeof vkAddTrackFailures[number]
