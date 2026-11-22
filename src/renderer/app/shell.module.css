@@ -30,6 +30,11 @@
   gap: var(--space-1);
 }
 
+.collections {
+  height: 44px;
+  scrollbar-width: thin;
+}
+
 .header button,
 .content button {
   border: 1px solid var(--control-border);

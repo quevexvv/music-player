@@ -45,8 +45,9 @@ function documentWith({
       if (selector.includes('TogglePlayingAction')) return toggle
       if (selector.includes('OpenSettingsAction')) return settings
       if (selector.includes('RecomsAlgoritmCard_Title')) {
-        return titles.map((textContent) => ({ textContent, getClientRects: () => [true] }))
+        return titles.map(text => button({ text }))
       }
+      if (selector.includes('AudioCatalog_') || selector.startsWith('main ')) return []
       return buttons
     },
   } as unknown as Document
@@ -58,7 +59,7 @@ test('does not offer controls or collections absent from the site', () => {
       mix: 'unavailable',
       mixSettingsVisible: false,
       controls: { mix: 'missing', settings: 'missing' },
-      collections: { forYou: false, discoveries: false, newReleases: false, genres: false },
+      collections: { forYou: 'unavailable', discoveries: 'unavailable', newReleases: 'unavailable', dailyPlaylists: 'unavailable', genres: 'unavailable' },
     },
     dispatched: false,
     failure: 'missing',
@@ -77,7 +78,7 @@ test.each([
   const result = readVkMusicDocument(page, 'toggle-mix')
   expect(result.state.mix).toBe(expected)
   expect(result.state.collections).toEqual({
-    forYou: true, discoveries: false, newReleases: false, genres: false,
+    forYou: 'locate', discoveries: 'unavailable', newReleases: 'unavailable', dailyPlaylists: 'unavailable', genres: 'unavailable',
   })
   expect(result.dispatched).toBe(true)
   expect(toggle.click).toHaveBeenCalledOnce()

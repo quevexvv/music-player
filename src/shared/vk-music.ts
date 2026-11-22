@@ -1,3 +1,5 @@
+import type { VkCollections, VkCollectionTarget } from './vk-collections'
+
 export const vkPageRequestChannel = 'vk-music:page-request'
 export const vkMusicCommands = ['inspect', 'toggle-mix', 'open-mix-settings'] as const
 export type VkMusicCommand = typeof vkMusicCommands[number]
@@ -5,6 +7,7 @@ export const vkReadTrack = 'read-track'
 export const vkAddCurrentTrack = 'add-current-track'
 export const vkRemoveCurrentTrack = 'remove-current-track'
 export const vkReadTrackMembership = 'read-track-membership'
+export const vkOpenCollection = 'open-collection'
 export const vkCaptureFailures = [
   'observer-missing', 'observer-error', 'no-player', 'multiple-players', 'seeking',
   'src-object', 'untracked-blob', 'mse-without-mp4', 'no-source-buffer',
@@ -14,8 +17,9 @@ export const vkCaptureFailures = [
 ] as const
 
 export interface VkPageRequest {
-  command: VkMusicCommand | typeof vkReadTrack | typeof vkAddCurrentTrack | typeof vkRemoveCurrentTrack | typeof vkReadTrackMembership
+  command: VkMusicCommand | typeof vkReadTrack | typeof vkAddCurrentTrack | typeof vkRemoveCurrentTrack | typeof vkReadTrackMembership | typeof vkOpenCollection
   trackKey?: string
+  collection?: VkCollectionTarget
   url: string
   deadline: number
 }
@@ -25,12 +29,7 @@ export interface VkMusicState {
   mixSettingsVisible: boolean
   mixSettingsOpen?: boolean
   controls: { mix: VkMixPageFailure | null; settings: VkMixPageFailure | null }
-  collections: {
-    forYou: boolean
-    discoveries: boolean
-    newReleases: boolean
-    genres: boolean
-  }
+  collections: VkCollections
 }
 
 export const vkMixPageFailures = [

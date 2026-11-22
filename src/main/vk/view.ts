@@ -3,7 +3,9 @@ import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { app, dialog, session, WebContentsView } from 'electron'
 import type { BrowserWindow, Session } from 'electron'
-import { vkAddCurrentTrack, vkCaptureFailures, vkReadTrack, vkReadTrackMembership, vkRemoveCurrentTrack } from '../../shared/vk-music'
+import { vkCollectionMode } from '../../shared/vk-collections'
+import type { VkCollectionMode, VkCollectionTarget } from '../../shared/vk-collections'
+import { vkAddCurrentTrack, vkCaptureFailures, vkOpenCollection, vkReadTrack, vkReadTrackMembership, vkRemoveCurrentTrack } from '../../shared/vk-music'
 import type { VkMusicCommand, VkMusicResult } from '../../shared/vk-music'
 import { isVkTrackKey, vkAddTrackFailures, vkAddTrackResults, vkMusicChangedChannel } from '../../shared/vk-view'
 import type { VkAddTrackResult, VkSaveResult, VkSessionMode, VkSessionNotice, VkTrackMembership } from '../../shared/vk-view'
@@ -17,7 +19,7 @@ import { publishTrack, readSnapshot, resolveDirectTrack, resolveTrack } from './
 import { getVkSessionMode } from './session-protection'
 import { prepareTrackExport } from './track-metadata'
 
-const vkToolbarHeight = 112
+const vkToolbarHeight = 156
 const savedPartition = 'vk-protected'
 const diagnosticMedia = new Map([
   ['application/dash+xml', 'dash'],
@@ -242,17 +244,27 @@ export class VkView {
   async trackMembership(): Promise<VkTrackMembership | undefined> {
     if (!this.visible || !this.view) return undefined
     const signal = this.page.signal
-    const reply = await requestVkPage(this.view.webContents, vkReadTrackMembership)
+    const reply = await requestVkPage(this.view.webContents, vkReadTrackMembership, { signal })
     if (signal.aborted || !this.visible || !reply || typeof reply !== 'object') return undefined
     if ('added' in reply && typeof reply.added === 'boolean' && 'trackKey' in reply && isVkTrackKey(reply.trackKey)) {
       return { added: reply.added, trackKey: reply.trackKey }
     }
   }
 
+  async openCollection(collection: VkCollectionTarget): Promise<VkCollectionMode> {
+    const contents = this.view?.webContents
+    if (!contents || !this.visible) return 'unavailable'
+    const signal = this.page.signal
+    const mode = vkCollectionMode(await requestVkPage(contents, vkOpenCollection, { collection, signal }))
+    if (!this.visible || signal.aborted) return 'unavailable'
+    if (mode !== 'unavailable') contents.focus()
+    return mode
+  }
+
   async changeTrackMembership(trackKey?: string): Promise<VkAddTrackResult> {
     if (!this.visible || !this.view) return 'unavailable'
     const signal = this.page.signal
-    const reply = await requestVkPage(this.view.webContents, trackKey ? vkRemoveCurrentTrack : vkAddCurrentTrack, trackKey)
+    const reply = await requestVkPage(this.view.webContents, trackKey ? vkRemoveCurrentTrack : vkAddCurrentTrack, { trackKey, signal })
     if (signal.aborted) return 'unconfirmed'
     if (this.diagnoseMedia && reply && typeof reply === 'object' && 'failure' in reply) {
       const failure = vkAddTrackFailures.find(reason => reason === reply.failure)
@@ -266,7 +278,7 @@ export class VkView {
     const browserSession = this.browserSession
     if (!contents || !browserSession) return 'unavailable'
     const signal = this.page.signal
-    const capture = await requestVkPage(contents, vkReadTrack)
+    const capture = await requestVkPage(contents, vkReadTrack, { signal })
     const direct = readDirectTrack(capture)
     const observed = direct && this.directAudio.get(direct.url.href)
     const snapshot = readSnapshot(capture)

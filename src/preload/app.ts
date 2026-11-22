@@ -3,7 +3,7 @@ import { appearanceChannel } from '../shared/appearance'
 import { libraryChangedChannel, libraryChannel } from '../shared/library'
 import { localTrackChannel } from '../shared/local-track'
 import type { VkMusicResult } from '../shared/vk-music'
-import { vkAddTrackChannel, vkMusicChangedChannel, vkMusicChannel, vkSaveChannel, vkViewChannel } from '../shared/vk-view'
+import { vkAddTrackChannel, vkCollectionsChannel, vkMusicChangedChannel, vkMusicChannel, vkSaveChannel, vkViewChannel } from '../shared/vk-view'
 import { stopLocalPlaybackChannel } from '../shared/app-bridge'
 import type { AppBridge } from '../shared/app-bridge'
 
@@ -42,6 +42,7 @@ const bridge: AppBridge = {
     ipcRenderer.on(vkMusicChangedChannel, listener)
     return () => { ipcRenderer.removeListener(vkMusicChangedChannel, listener) }
   },
+  openVkCollection: target => ipcRenderer.invoke(vkCollectionsChannel, target),
   saveVkTrack: () => ipcRenderer.invoke(vkSaveChannel),
   addVkTrack: () => ipcRenderer.invoke(vkAddTrackChannel),
   removeVkTrack: (trackKey) => ipcRenderer.invoke(vkAddTrackChannel, 'remove', trackKey),

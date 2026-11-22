@@ -1,15 +1,21 @@
 import { MessageChannelMain } from 'electron'
 import type { WebContents } from 'electron'
-import { vkAddCurrentTrack, vkMixControlKinds, vkMixPageFailures, vkPageRequestChannel, vkRemoveCurrentTrack } from '../../shared/vk-music'
+import { vkCollectionKeys, vkCollectionMode } from '../../shared/vk-collections'
+import type { VkCollectionTarget, VkCollections } from '../../shared/vk-collections'
+import { vkAddCurrentTrack, vkMixControlKinds, vkMixPageFailures, vkOpenCollection, vkPageRequestChannel, vkRemoveCurrentTrack } from '../../shared/vk-music'
 import type { VkMusicCommand, VkMusicResult, VkMusicState, VkPageRequest } from '../../shared/vk-music'
 import { isVkMusicPage } from './navigation'
+
+function readCollections(collections?: Partial<VkCollections>): VkCollections {
+  return Object.fromEntries(vkCollectionKeys.map(key => [key, vkCollectionMode(collections?.[key])])) as VkCollections
+}
 
 export const unavailableMusic: VkMusicResult = {
   state: {
     mix: 'unavailable',
     mixSettingsVisible: false,
     controls: { mix: 'missing', settings: 'missing' },
-    collections: { forYou: false, discoveries: false, newReleases: false, genres: false },
+    collections: readCollections(),
   },
   dispatched: false,
 }
@@ -17,7 +23,8 @@ const playbackStates = new Set<VkMusicState['mix']>(['unavailable', 'paused', 'p
 const commandTimeoutMs = 3000
 
 export async function requestVkPage(
-  contents: WebContents | undefined, command: VkPageRequest['command'], trackKey?: string, signal?: AbortSignal,
+  contents: WebContents | undefined, command: VkPageRequest['command'],
+  { signal, trackKey, collection }: { signal?: AbortSignal; trackKey?: string; collection?: VkCollectionTarget } = {},
 ): Promise<unknown> {
   if (!contents || contents.isDestroyed() || signal?.aborted) {
     return undefined
@@ -40,13 +47,15 @@ export async function requestVkPage(
       port1.once('close', abort)
       port1.start()
     })
-    const request: VkPageRequest = { command, url, deadline, trackKey }
+    const request: VkPageRequest = { command, url, deadline, trackKey, collection }
     frame.postMessage(vkPageRequestChannel, request, [port2])
     const result = await reply
 
-    if (signal?.aborted || contents.isDestroyed() || frame !== contents.mainFrame || contents.getURL() !== url) {
-      return undefined
-    }
+    if (signal?.aborted || contents.isDestroyed() || frame !== contents.mainFrame) return undefined
+    const currentUrl = contents.getURL()
+    const openedCollection = command === vkOpenCollection && result === 'open' && isVkMusicPage(currentUrl) &&
+      new URL(currentUrl).origin === new URL(url).origin
+    if (currentUrl !== url && !openedCollection) return undefined
 
     return result
   } catch {
@@ -64,7 +73,7 @@ export async function commandVkMusic(
 ): Promise<VkMusicResult> {
   if (!contents || contents.isDestroyed()) return { ...unavailableMusic, failure: 'no-view' }
   if (!isVkMusicPage(contents.getURL())) return { ...unavailableMusic, failure: 'wrong-page' }
-  const result = await requestVkPage(contents, command, undefined, signal) as VkMusicResult | undefined
+  const result = await requestVkPage(contents, command, { signal }) as VkMusicResult | undefined
   if (signal?.aborted) return { ...unavailableMusic, failure: 'page-changed' }
   if (!result) return { ...unavailableMusic, failure: 'no-reply' }
   if (!playbackStates.has(result.state?.mix)) return { ...unavailableMusic, failure: 'invalid-reply' }
@@ -91,12 +100,7 @@ export async function commandVkMusic(
       mixSettingsVisible: result.state.mixSettingsVisible === true,
       mixSettingsOpen: result.state.mixSettingsOpen === true,
       controls: { mix, settings },
-      collections: {
-        forYou: result.state.collections?.forYou === true,
-        discoveries: result.state.collections?.discoveries === true,
-        newReleases: result.state.collections?.newReleases === true,
-        genres: result.state.collections?.genres === true,
-      },
+      collections: readCollections(result.state.collections),
     },
   }
 }

@@ -5,6 +5,8 @@ import { trackAudioUrl } from '../../shared/library'
 import { LibraryPage } from '../pages/library/LibraryPage'
 import { useLocalQueue } from '../pages/library/useLocalQueue'
 import type { LocalTrack } from '../../shared/local-track'
+import { vkCollectionKeys } from '../../shared/vk-collections'
+import type { VkCollectionTarget } from '../../shared/vk-collections'
 import type { VkMixFailure, VkMusicCommand, VkMusicResult } from '../../shared/vk-music'
 import type { AppBridge } from '../../shared/app-bridge'
 import type { VkAddTrackResult, VkSaveResult, VkSessionMode, VkTrackMembership, VkViewCommand } from '../../shared/vk-view'
@@ -44,6 +46,13 @@ const copy = {
   mixUnconfirmed: 'VK не подтвердил действие. Проверьте плеер на странице.',
   mixSettingsUnconfirmed: 'VK не подтвердил открытие настроек. Проверьте панель на странице.',
   mixDiagnostic: 'Код Микса',
+  collections: 'Подборки VK',
+  collection: {
+    overview: 'Обзор VK', forYou: 'Для вас', discoveries: 'Открытия', newReleases: 'Новинки',
+    dailyPlaylists: 'Плейлисты дня', genres: 'Жанры',
+  },
+  collectionWaiting: 'Открываем раздел…',
+  collectionUnavailable: 'Переход недоступен. Откройте раздел на странице VK.',
   save: 'Сохранить трек',
   saving: 'Сохраняем…',
   saved: 'Трек сохранён',
@@ -131,6 +140,8 @@ function App() {
   const [vkMusic, setVkMusic] = useState<VkMusicResult>()
   const [mixPending, setMixPending] = useState<Exclude<VkMusicCommand, 'inspect'>>()
   const [unavailableMix, setUnavailableMix] = useState<{ command: VkMusicCommand; failure: VkMixFailure }>()
+  const [collectionPending, setCollectionPending] = useState(false)
+  const [collectionUnavailable, setCollectionUnavailable] = useState(false)
   const [saving, setSaving] = useState(false)
   const [saveResult, setSaveResult] = useState<VkSaveResult>()
   const [addingTrack, setAddingTrack] = useState(false)
@@ -202,6 +213,8 @@ function App() {
     setVkMusic(undefined)
     setMixPending(undefined)
     setUnavailableMix(undefined)
+    setCollectionPending(false)
+    setCollectionUnavailable(false)
     setSaveResult(undefined)
     setAddingTrack(false)
     setAddTrackResult(undefined)
@@ -287,6 +300,17 @@ function App() {
       if (request.current === viewRequest) setUnavailableMix({ command, failure: 'ipc' })
     } finally {
       if (request.current === viewRequest) setMixPending(undefined)
+    }
+  }
+
+  async function openCollection(target: VkCollectionTarget) {
+    const viewRequest = request.current
+    setCollectionPending(true)
+    setCollectionUnavailable(false)
+    const mode = await window.vkMusic.openVkCollection(target).catch(() => 'unavailable')
+    if (request.current === viewRequest) {
+      setCollectionUnavailable(mode === 'unavailable')
+      setCollectionPending(false)
     }
   }
 
@@ -397,6 +421,19 @@ function App() {
               {mixStatus}{unavailableMix && ` ${copy.mixDiagnostic} VKM-${unavailableMix.failure}`}
             </span>
           </div>
+        )}
+        {section === 'online' && visible && (
+          <nav className={`${styles.actions} ${styles.collections}`} aria-label={copy.collections}>
+            <button type="button" disabled={!open || pending !== null || collectionPending}
+              onClick={() => void openCollection('overview')}>{copy.collection.overview}</button>
+            {vkCollectionKeys.filter(key => music && music.collections[key] !== 'unavailable').map(key => (
+              <button key={key} type="button" disabled={pending !== null || collectionPending}
+                onClick={() => void openCollection(key)}>{copy.collection[key]}</button>
+            ))}
+            <span className={styles.saveStatus} role="status">
+              {collectionPending ? copy.collectionWaiting : collectionUnavailable ? copy.collectionUnavailable : ''}
+            </span>
+          </nav>
         )}
       </header>
       <main className={styles.content} hidden={section === 'online' && visible}>

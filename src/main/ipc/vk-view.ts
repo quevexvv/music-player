@@ -1,7 +1,8 @@
 import { ipcMain } from 'electron'
 import type { BrowserWindow } from 'electron'
+import { isVkCollectionTarget } from '../../shared/vk-collections'
 import { vkMusicCommands } from '../../shared/vk-music'
-import { isVkTrackKey, vkAddTrackChannel, vkMusicChannel, vkSaveChannel, vkViewChannel, vkViewCommands } from '../../shared/vk-view'
+import { isVkTrackKey, vkAddTrackChannel, vkCollectionsChannel, vkMusicChannel, vkSaveChannel, vkViewChannel, vkViewCommands } from '../../shared/vk-view'
 import type { VkViewCommand } from '../../shared/vk-view'
 import type { VkView } from '../vk/view'
 import { PlaybackCoordinator } from '../playback/coordinator'
@@ -75,6 +76,12 @@ export function registerVkView(window: BrowserWindow, rendererUrl: string, view:
     }
   })
 
+  ipcMain.handle(vkCollectionsChannel, (event, ...args: unknown[]) => {
+    validateAppSender(event, window, rendererUrl)
+    if (args.length !== 1 || !isVkCollectionTarget(args[0]) || clearingSession || logoutRequired) return 'unavailable'
+    return view.openCollection(args[0])
+  })
+
   ipcMain.handle(vkAddTrackChannel, async (event, ...args: unknown[]) => {
     validateAppSender(event, window, rendererUrl)
     if (args.length === 1 && args[0] === 'status') {
@@ -93,6 +100,7 @@ export function registerVkView(window: BrowserWindow, rendererUrl: string, view:
   window.once('closed', () => {
     ipcMain.removeHandler(vkViewChannel)
     ipcMain.removeHandler(vkMusicChannel)
+    ipcMain.removeHandler(vkCollectionsChannel)
     ipcMain.removeHandler(vkSaveChannel)
     ipcMain.removeHandler(vkAddTrackChannel)
   })

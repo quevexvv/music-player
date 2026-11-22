@@ -1,6 +1,7 @@
 import type { Theme } from './appearance'
 import type { LibraryCommand, LibraryResult } from './library'
 import type { LocalTrack, LocalTrackCommand } from './local-track'
+import type { VkCollectionMode, VkCollectionTarget } from './vk-collections'
 import type { VkMusicCommand, VkMusicResult } from './vk-music'
 import type { VkAddTrackResult, VkSaveResult, VkSessionMode, VkSessionNotice, VkTrackMembership, VkViewCommand } from './vk-view'
 
@@ -16,6 +17,7 @@ export interface AppBridge {
   commandLocalTrack(command: LocalTrackCommand): Promise<LocalTrack | null>
   commandVkMusic(command: VkMusicCommand): Promise<VkMusicResult>
   onVkMusicChanged(handler: (result: VkMusicResult | undefined) => void): () => void
+  openVkCollection(target: VkCollectionTarget): Promise<VkCollectionMode>
   saveVkTrack(): Promise<VkSaveResult>
   addVkTrack(): Promise<VkAddTrackResult>
   removeVkTrack(trackKey: string): Promise<VkAddTrackResult>

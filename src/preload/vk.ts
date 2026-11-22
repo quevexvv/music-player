@@ -1,7 +1,9 @@
 import { ipcRenderer } from 'electron'
-import { vkAddCurrentTrack, vkMusicCommands, vkPageRequestChannel, vkReadTrack, vkReadTrackMembership, vkRemoveCurrentTrack } from '../shared/vk-music'
+import { isVkCollectionTarget } from '../shared/vk-collections'
+import { vkAddCurrentTrack, vkMusicCommands, vkOpenCollection, vkPageRequestChannel, vkReadTrack, vkReadTrackMembership, vkRemoveCurrentTrack } from '../shared/vk-music'
 import type { VkPageRequest } from '../shared/vk-music'
 import { changeCurrentVkTrack, readCurrentVkTrackMembership } from './vk-add-track'
+import { openVkCollection } from './vk-collections'
 import { handleVkMixCommand } from './vk-music-document'
 import { observeVkSource, readVkSource } from './vk-source'
 
@@ -30,6 +32,9 @@ function listenForRequests(): void {
         if (typeof request.trackKey === 'string') {
           port.postMessage(await changeCurrentVkTrack(document, request.deadline, request.trackKey))
         }
+      }
+      else if (request.command === vkOpenCollection) {
+        if (isVkCollectionTarget(request.collection)) port.postMessage(openVkCollection(document, request.collection))
       }
       else if (vkMusicCommands.includes(request.command)) {
         port.postMessage(await handleVkMixCommand(document, request.command, request.url, request.deadline))

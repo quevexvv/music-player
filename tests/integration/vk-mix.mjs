@@ -74,13 +74,38 @@ export async function checkVkLifecycle(window) {
 
     await contents.loadURL(`${url}?fixture=reload`)
     await next(value => value?.state.controls.mix === 'missing')
+    await contents.executeJavaScript(`
+      document.querySelector('main').innerHTML =
+        '<a id="for-you" href="/audio?fixture=for-you"><span data-testid="RecomsAlgoritmCard_Title">Для вас</span></a>' +
+        '<h3>Плейлисты дня</h3><h3 data-testid="AudioCatalog_BlockHeaderGenres">Жанры</h3>'
+      document.querySelector('#for-you').onclick = event => {
+        event.preventDefault()
+        history.pushState(null, '', event.currentTarget.href)
+        document.documentElement.dataset.collection = 'opened'
+      }
+      void 0
+    `)
+    await next(value => value?.state.collections.forYou === 'open')
+    const collections = await inspect()
+    assert.deepEqual(collections.state.collections, {
+      forYou: 'open', discoveries: 'unavailable', newReleases: 'unavailable', dailyPlaylists: 'locate', genres: 'locate',
+    })
+    assert.equal(await run('window.vkMusic.openVkCollection("genres")'), 'locate')
+    assert.equal(await run('window.vkMusic.openVkCollection("newReleases")'), 'unavailable')
+    assert.equal(await run('window.vkMusic.openVkCollection("https://example.com/audio")'), 'unavailable')
+    assert.equal(await run('window.vkMusic.openVkCollection("forYou")'), 'open')
+    assert.equal(contents.getURL(), `${url}?fixture=for-you`)
+    assert.equal(await contents.executeJavaScript('document.documentElement.dataset.collection'), 'opened')
+    await next(value => value?.state.collections.forYou === 'open')
     await invoke('logout')
     await next(value => value === undefined)
     assert.equal((await inspect()).failure, 'no-view')
     await invoke('open')
     contents = webContents.getAllWebContents().find(contents => contents.getURL() === url)
     assert.ok(contents)
-    assert.equal((await inspect()).state.controls.mix, 'missing')
+    const fresh = await inspect()
+    assert.equal(fresh.state.controls.mix, 'missing')
+    assert.equal(fresh.state.collections.forYou, 'unavailable')
   } finally {
     await run('window.stopVkSnapshots()')
     await invoke('close')

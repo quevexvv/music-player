@@ -1,6 +1,7 @@
 /// <reference lib="dom" />
 
 import type { VkMixPageFailure, VkMusicCommand, VkMusicResult } from '../shared/vk-music'
+import { readVkCollections } from './vk-collections'
 import { readVkMixSettings, waitForVkMixSettings } from './vk-mix-settings'
 
 const buttonSelector = 'button, [role="button"], a[tabindex="0"], [tabindex="0"]:not(input, select, textarea)'
@@ -185,22 +186,11 @@ export function readVkMusicDocument(page: Document, command: VkMusicCommand): Vk
       hasIcon(button, '[data-icon="settings" i], [data-icon="settings_24" i], [data-icon="sliders" i]'))
   const mix = readPlaybackButton(toggle)
 
-  const titles = new Set(
-    Array.from(page.querySelectorAll('[data-testid="RecomsAlgoritmCard_Title"]'))
-      .filter((node) => node.getClientRects().length > 0)
-      .map((node) => node.textContent?.trim()),
-  )
-  const genreHeader = page.querySelector('[data-testid="AudioCatalog_BlockHeaderGenres"]')
   const state: VkMusicResult['state'] = {
     mix,
     mixSettingsVisible: 'button' in settings && isEnabled(settings.button),
     controls: { mix: controlFailure(toggle), settings: controlFailure(settings) },
-    collections: {
-      forYou: titles.has('Для вас'),
-      discoveries: titles.has('Открытия'),
-      newReleases: titles.has('Новинки'),
-      genres: Boolean(genreHeader?.getClientRects().length),
-    },
+    collections: readVkCollections(page),
   }
 
   if (command === 'inspect') return { state, dispatched: false }
