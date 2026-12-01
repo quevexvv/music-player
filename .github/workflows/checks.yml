@@ -2,6 +2,7 @@ name: Checks
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 permissions:
@@ -29,9 +30,48 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
-      - name: Check offline startup and IPC on Linux
+      - name: Check Electron on Linux
         if: runner.os == 'Linux'
-        run: xvfb-run -a npm run test:integration
-      - name: Check offline startup and IPC on Windows
+        run: |
+          xvfb-run -a npm run test:smoke
+          xvfb-run -a npm run test:integration
+      - name: Check Electron on Windows
         if: runner.os == 'Windows'
-        run: npm run test:integration
+        run: npm run test:smoke && npm run test:integration
+      - name: Build Windows installer
+        if: runner.os == 'Windows'
+        run: npm run dist:win
+      - name: Verify Windows installation
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = @(Get-ChildItem release/vk-music-desktop-*-windows-x64.exe)
+          if ($installer.Count -ne 1) { throw 'Expected one Windows x64 installer.' }
+          $destination = Join-Path $env:RUNNER_TEMP 'vk-music-install'
+          $setup = Start-Process $installer[0].FullName -ArgumentList '/S', "/D=$destination" -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw "Installer exit code: $($setup.ExitCode)" }
+          $player = Start-Process (Join-Path $destination 'VKMusicDesktop.exe') -PassThru
+          try {
+            $deadline = (Get-Date).AddSeconds(30)
+            do {
+              Start-Sleep -Milliseconds 250
+              $player.Refresh()
+              if ($player.HasExited) { throw "Player exit code: $($player.ExitCode)" }
+            } until ($player.MainWindowHandle -ne 0 -or (Get-Date) -ge $deadline)
+            if ($player.MainWindowHandle -eq 0) { throw 'The installed player did not open a window.' }
+          } finally {
+            if (!$player.HasExited) { Stop-Process -Id $player.Id }
+          }
+          $hash = (Get-FileHash $installer[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $($installer[0].Name)" | Set-Content -Encoding ascii release/SHA256SUMS.txt
+      - name: Upload Windows installer and checksum
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-x64
+          path: |
+            release/vk-music-desktop-*-windows-x64.exe
+            release/SHA256SUMS.txt
+          compression-level: 0
+          if-no-files-found: error

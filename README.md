@@ -19,6 +19,8 @@ npm run dev
 
 See the [development guide](docs/development.md) to build and run the compiled app. Target environments and audio support are described in [compatibility](docs/compatibility.md).
 
+For Windows x64, see [building the installer](docs/releases.md).
+
 ## Save a track
 
 Start playback, select **Скачать текущий трек** in the player, and choose a folder. The app gives repeated downloads a unique filename and includes metadata or artwork when available.
