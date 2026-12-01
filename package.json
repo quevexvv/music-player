@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "main": "out/main/index.js",
+  "license": "MIT",
   "engines": {
     "node": "24.22.3",
     "npm": "11.19.1"

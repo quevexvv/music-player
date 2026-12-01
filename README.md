@@ -25,4 +25,4 @@ For Linux x64 AppImage and the Windows x64 installer, see [building releases](do
 
 Start playback, select **Скачать текущий трек** in the player, and choose a folder. The app gives repeated downloads a unique filename and includes metadata or artwork when available.
 
-[Architecture](docs/architecture.md) · [Testing](docs/testing.md) · [Session and file handling](docs/security.md) · [Contributing](CONTRIBUTING.md)
+[Architecture](docs/architecture.md) · [Testing](docs/testing.md) · [Session and file handling](docs/security.md) · [Contributing](CONTRIBUTING.md) · [MIT License](LICENSE)
