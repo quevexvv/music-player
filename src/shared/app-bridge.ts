@@ -1,24 +1,7 @@
-import type { Theme } from './appearance'
-import type { LibraryCommand, LibraryResult } from './library'
-import type { LocalTrack, LocalTrackCommand } from './local-track'
-import type { VkMusicCommand, VkMusicResult } from './vk-music'
-import type { VkAddTrackResult, VkSaveResult, VkSessionMode, VkSessionNotice, VkTrackMembership, VkViewCommand } from './vk-view'
+export const vkWindowStartChannel = 'vk-window:start'
+export const vkWindowUnavailableChannel = 'vk-window:unavailable'
 
-export const stopLocalPlaybackChannel = 'playback:stop-local'
-export const playbackStopTimeoutMs = 1500
-
-export interface AppBridge {
-  getAppearance(): Promise<Theme | undefined>
-  saveAppearance(theme: Theme, migrate?: boolean): Promise<Theme>
-  commandLibrary<C extends LibraryCommand>(command: C): Promise<LibraryResult<C>>
-  onLibraryChanged(handler: () => void): () => void
-  onStopLocalPlayback(handler: () => boolean): () => void
-  commandLocalTrack(command: LocalTrackCommand): Promise<LocalTrack | null>
-  commandVkMusic(command: VkMusicCommand): Promise<VkMusicResult>
-  saveVkTrack(): Promise<VkSaveResult>
-  addVkTrack(): Promise<VkAddTrackResult>
-  removeVkTrack(trackKey: string): Promise<VkAddTrackResult>
-  getVkTrackMembership(): Promise<VkTrackMembership | undefined>
-  commandVkView(command: 'status'): Promise<VkSessionMode>
-  commandVkView(command: Exclude<VkViewCommand, 'status'>): Promise<VkSessionNotice | void>
+export interface VkWindowBridge {
+  start(): Promise<void>
+  onUnavailable(handler: () => void): () => void
 }

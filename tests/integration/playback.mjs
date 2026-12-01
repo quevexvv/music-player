@@ -1,12 +1,30 @@
 import assert from 'node:assert/strict'
 import { Buffer } from 'node:buffer'
-import { mkdtempSync, readFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdtempSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { URL } from 'node:url'
 import { setTimeout } from 'node:timers/promises'
-import { dialog, session, webContents } from 'electron'
+import { app, dialog } from 'electron'
 import { parseFile } from 'music-metadata'
+
+const mp3 = readFileSync(new URL('../fixtures/direct-mp3.mp3', import.meta.url))
+const mp3Url = 'https://synthetic.vkuseraudio.net/direct.mp3'
+const fragmented = readFileSync(new URL('../fixtures/fragmented-aac.mp4', import.meta.url))
+const manifestUrl = 'https://synthetic.vkuseraudio.ru/recording.mpd'
+const mediaUrl = 'https://synthetic.vkuseraudio.ru/recording.mp4'
+const coverUrl = 'https://synthetic.vkuserphoto.ru/cover.webp'
+const cover = Buffer.from('UklGRjwAAABXRUJQVlA4IDAAAADQAQCdASoQABAAAgA0JaACdLoB+AADsAD+8Oj3/yC5YXXI1/8gP+QH/ID/+PIAAAA=', 'base64')
+const manifest = `<MPD type="static" mediaPresentationDuration="PT1.668S">
+  <Representation><BaseURL>${mediaUrl}</BaseURL><SegmentBase/></Representation></MPD>`
+const player = `<section>
+  <div data-track-title></div><div data-track-artist></div>
+  <input type="range">
+  <div role="group" data-track-actions style="display:flex">
+    <button type="button"><svg class="vkuiIcon--thumbs_down_outline_24" width="24" height="24"></svg></button>
+  </div>
+</section>`
+const downloadHost = 'document.querySelector("[data-vk-player-download]")'
+const downloadButton = `${downloadHost}?.shadowRoot?.querySelector("button")`
 
 export function createTestTone() {
   const rate = 8_000
@@ -30,244 +48,237 @@ export function createTestTone() {
   return wav
 }
 
-async function waitUntil(predicate) {
-  for (let index = 0; index < 100; index++) {
-    if (await predicate()) return
+export async function waitUntil(predicate, message) {
+  for (let index = 0; index < 200; index++) {
+    const result = await predicate()
+    if (result) return result
     await setTimeout(25)
   }
-  assert.fail('Playback state did not change within the expected time.')
+  assert.fail(message)
 }
 
-async function checkAddTrack(online, run, { title, artist }) {
-  await online.executeJavaScript(`
-    const nowPlaying = document.createElement('div')
-    nowPlaying.innerHTML = '<h3 id="now-playing-title" title="Другой трек">Другой…</h3><p id="now-playing-artist"></p>' +
-      '<div class="ModernAudioPlayer"><div><div><button id="add-current"><svg data-icon="add_24"></svg></button></div></div>' +
-      '<div><div><button id="dislike-current"><svg data-icon="dislike_outline_24"></svg></button></div></div></div>' +
-      '<ul><li><span></span><a></a>' +
-      '<button aria-label="Добавить в мою музыку"></button></li></ul>'
-    nowPlaying.querySelector('#now-playing-artist').textContent = ${JSON.stringify(artist)}
-    nowPlaying.querySelector('li span').textContent = ${JSON.stringify(title)}
-    nowPlaying.querySelector('li a').textContent = ${JSON.stringify(artist)}
-    nowPlaying.dataset.clicks = '0'
-    nowPlaying.addEventListener('click', ({ target }) => {
-      if (target.tagName !== 'BUTTON') return
-      nowPlaying.dataset.clicks = String(Number(nowPlaying.dataset.clicks) + 1)
-      if (target.id === 'add-current') {
-        setTimeout(() => target.querySelector('svg').setAttribute('data-icon', 'done_24'), 25)
-      }
-    })
-    document.body.append(nowPlaying)
-  `)
-  assert.equal(await run('window.vkMusic.addVkTrack()'), 'unavailable')
-  assert.equal(await online.executeJavaScript('nowPlaying.dataset.clicks'), '0')
-  await online.executeJavaScript(`document.getElementById('now-playing-title').title = ${JSON.stringify(title)}`)
-  assert.equal(await run('window.vkMusic.addVkTrack()'), 'unavailable')
-  assert.equal(await online.executeJavaScript('nowPlaying.dataset.clicks'), '0')
-  await online.executeJavaScript(`document.getElementById('now-playing-title').textContent = ${JSON.stringify(title.slice(0, 4) + '…')}`)
-  const click = () => run(`Array.from(document.querySelectorAll('header button'))
-    .find(button => button.textContent?.trim() === 'В моей музыке').click()`)
-  const pressed = (value) => run(`Array.from(document.querySelectorAll('header button'))
-    .find(button => button.textContent?.trim() === 'В моей музыке')?.getAttribute('aria-pressed') === '${value}'`)
-  const status = (copy) => run(`Array.from(document.querySelectorAll('header [role="status"]'))
-    .some(status => status.textContent?.trim() === ${JSON.stringify(copy)})`)
-  await online.executeJavaScript(`
-    const competingAdd = document.createElement('button')
-    competingAdd.setAttribute('aria-label', 'Добавить в мою музыку')
-    nowPlaying.querySelector('.ModernAudioPlayer').append(competingAdd)
-  `)
-  assert.equal(await run('window.vkMusic.addVkTrack()'), 'unavailable')
-  assert.equal(await online.executeJavaScript('nowPlaying.dataset.clicks'), '0')
-  await online.executeJavaScript('competingAdd.remove()')
-  await click()
-  await waitUntil(() => status('Трек добавлен в мою музыку ВКонтакте'))
-  await waitUntil(() => pressed(true))
-  assert.equal(await run('window.vkMusic.addVkTrack()'), 'already-added')
-  assert.equal(await online.executeJavaScript('nowPlaying.dataset.clicks'), '1')
-  await online.executeJavaScript(`
-    const singleArtistMetadata = navigator.mediaSession.metadata
-    navigator.mediaSession.metadata = null
-    nowPlaying.remove()
-  `)
-  await waitUntil(() => pressed(false))
-
-  await online.executeJavaScript(`
-    const compactArtists = [singleArtistMetadata.artist, 'Гость', 'Группа']
-    navigator.mediaSession.metadata = new MediaMetadata({
-      title: singleArtistMetadata.title, artist: compactArtists.join(', '),
-    })
-    const compact = document.createElement('section')
-    compact.innerHTML = '<div><div id="compact-title"></div><div id="compact-artist" style="display:flex"></div>' +
-      '<input type="range"><div><div><div><div><div role="group">' +
-      '<button id="compact-add"><svg class="vkuiIcon--done_outline_24"></svg></button>' +
-      '<button><svg class="vkuiIcon--thumbs_down_outline_24"></svg></button></div></div></div></div></div></div>'
-    compact.querySelector('#compact-title').textContent = ${JSON.stringify(title)}
-    compact.querySelector('#compact-artist').textContent = compactArtists.toReversed().join(' , ')
-    compact.dataset.clicks = '0'
-    compact.querySelector('#compact-add').addEventListener('click', ({ currentTarget }) => {
-      const icon = currentTarget.querySelector('svg')
-      const added = icon.classList.contains('vkuiIcon--done_outline_24')
-      setTimeout(() => icon.setAttribute('class', added ? 'vkuiIcon--add_24' : 'vkuiIcon--done_outline_24'), 1500)
-      compact.dataset.clicks = String(Number(compact.dataset.clicks) + 1)
-    })
-    document.body.append(compact)
-  `)
-  assert.equal(await run('window.vkMusic.addVkTrack()'), 'unavailable')
-  await online.executeJavaScript(`
-    const compactArtist = document.getElementById('compact-artist')
-    compactArtist.replaceChildren(...compactArtists.flatMap((name, index) => {
-      const link = document.createElement('a')
-      link.textContent = name
-      return index > 0 ? [', ', link] : [link]
-    }))
-  `)
-  assert.equal(await online.executeJavaScript(`compactArtist.innerText.replace(/\\s+/g, ' ')`),
-    [artist, 'Гость', 'Группа'].join(' , '))
-  await click()
-  await waitUntil(() => status('Трек убран из моей музыки ВКонтакте'))
-  assert.equal(await online.executeJavaScript('compact.dataset.clicks'), '1')
-  await click()
-  await waitUntil(() => status('Трек добавлен в мою музыку ВКонтакте'))
-  await waitUntil(() => pressed(true))
-  const membership = await run('window.vkMusic.getVkTrackMembership()')
-  assert.equal(membership.added, true)
-  await online.executeJavaScript(`
-    const testMetadata = navigator.mediaSession.metadata
-    const compactTitle = document.getElementById('compact-title')
-    navigator.mediaSession.metadata = new MediaMetadata({ title: 'Следующий трек', artist: testMetadata.artist })
-    compactTitle.textContent = 'Следующий трек'
-  `)
-  assert.equal(await run(`window.vkMusic.removeVkTrack(${JSON.stringify(membership.trackKey)})`), 'unavailable')
-  assert.equal(await online.executeJavaScript('compact.dataset.clicks'), '2')
-  await online.executeJavaScript('navigator.mediaSession.metadata = singleArtistMetadata; compact.remove()')
-}
-
-export async function checkPlayback(window, sample) {
-  const browserSession = session.fromPartition('vk', { cache: false })
-  const tone = sample.toString('base64')
-  const mp3 = readFileSync(new URL('../fixtures/direct-mp3.mp3', import.meta.url))
-  const mp3Url = 'https://synthetic.vkuseraudio.net/direct.mp3'
-  const fragmented = readFileSync(new URL('../fixtures/fragmented-aac.mp4', import.meta.url))
-  const manifestUrl = 'https://synthetic.vkuseraudio.ru/recording.mpd'
-  const mediaUrl = 'https://synthetic.vkuseraudio.ru/recording.mp4'
-  const coverUrl = 'https://synthetic.vkuserphoto.ru/cover.webp'
-  const cover = Buffer.from('UklGRjwAAABXRUJQVlA4IDAAAADQAQCdASoQABAAAgA0JaACdLoB+AADsAD+8Oj3/yC5YXXI1/8gP+QH/ID/+PIAAAA=', 'base64')
-  const manifest = `<MPD type="static" mediaPresentationDuration="PT1.668S">
-    <Representation><BaseURL>${mediaUrl}</BaseURL><SegmentBase/></Representation></MPD>`
-  let finishImage
-  const slowImage = new Promise(resolve => { finishImage = resolve })
-  browserSession.protocol.handle('https', ({ url }) => {
-    if (url.endsWith('/slow.png')) return slowImage
-    if (url === coverUrl) return new globalThis.Response(cover, { headers: { 'content-type': 'application/octet-stream' } })
-    if (url === manifestUrl) return new globalThis.Response(manifest, {
-      headers: { 'content-type': 'application/dash+xml', 'access-control-allow-origin': '*' },
-    })
-    if (url === mediaUrl) return new globalThis.Response(fragmented, {
-      status: 206,
-      headers: {
-        'content-type': 'video/mp4', 'content-length': String(fragmented.length),
-        'content-range': `bytes 0-${fragmented.length - 1}/${fragmented.length}`,
-      },
-    })
-    if (url === mp3Url) return new globalThis.Response(mp3, {
-      status: 206,
-      headers: {
-        'content-type': 'audio/mpeg',
-        'content-length': String(mp3.length),
-        'content-range': `bytes 0-${mp3.length - 1}/${mp3.length}`,
-      },
-    })
-    return new globalThis.Response(
-      `<audio loop src="data:audio/wav;base64,${tone}"></audio><img src="/slow.png">`,
-      { headers: { 'content-type': 'text/html' } },
-    )
+function audioResponse(bytes, contentType) {
+  return new globalThis.Response(bytes, {
+    status: 206,
+    headers: {
+      'content-type': contentType,
+      'content-length': String(bytes.length),
+      'content-range': `bytes 0-${bytes.length - 1}/${bytes.length}`,
+    },
   })
-  const local = window.webContents
-  const run = (script) => local.executeJavaScript(script, true)
-  const audio = 'document.querySelector("audio")'
-  const sourceReady = () => run(`Boolean(${audio}?.getAttribute("src"))`)
-  await waitUntil(sourceReady)
-  await run(`window.testAudio = ${audio}; window.testAudio.loop = true; window.testAudio.play()`)
-  await waitUntil(() => local.isCurrentlyAudible())
+}
 
-  // With a negative acknowledgement, the next source must remain closed.
-  const command = (name) => run(`window.vkMusic.commandVkView("${name}")`)
-  await run('window.vkMusic.onStopLocalPlayback(() => false); void 0')
-  await assert.rejects(command('open'), /VK view command failed/)
-  assert.equal(webContents.getAllWebContents().some((contents) => contents !== local), false)
-  assert.equal(await run('window.testAudio.paused'), false)
-
-  // The real renderer registers its stop callback again after the reload.
-  const reloaded = new Promise((resolve) => local.once('did-finish-load', resolve))
-  window.reload()
-  await reloaded
-  await waitUntil(sourceReady)
-  await run(`window.testAudio = ${audio}; window.testAudio.loop = true; window.testAudio.play()`)
-  await waitUntil(() => local.isCurrentlyAudible())
-  await run('document.querySelector("nav button").click()')
-  await waitUntil(() => run('document.querySelector("main section:not([hidden]) button")?.disabled === false'))
-  await run('document.querySelector("main section:not([hidden]) button").click()')
-  try {
-    await waitUntil(() => run(`
-      ["VK Микс", "Настройки микса", "Сохранить трек"].every(label =>
-        Array.from(document.querySelectorAll("header button")).some(button => button.textContent === label && !button.disabled))
-    `))
-    const loading = webContents.getAllWebContents().find(contents => contents !== local)
-    assert.ok(loading?.isLoading())
-  } finally {
-    finishImage(new globalThis.Response(null, { status: 404 }))
+export function vkFixture(url) {
+  if (url === coverUrl) return new globalThis.Response(cover, { headers: { 'content-type': 'application/octet-stream' } })
+  if (url === manifestUrl) return new globalThis.Response(manifest, {
+    headers: { 'content-type': 'application/dash+xml', 'access-control-allow-origin': '*' },
+  })
+  if (url === mediaUrl) return audioResponse(fragmented, 'video/mp4')
+  if (url === mp3Url) return audioResponse(mp3, 'audio/mpeg')
+  if (url === 'https://synthetic.okcdn.ru/tone.wav') {
+    return new globalThis.Response(createTestTone(), { headers: { 'content-type': 'audio/wav' } })
   }
-  assert.equal(await run('window.testAudio.paused && !window.testAudio.getAttribute("src")'), true)
-  assert.equal(local.isAudioMuted(), true)
+  return new globalThis.Response(
+    `<!doctype html><html lang="ru"><body><main><h1>Синтетическая страница VK Музыки</h1>
+      <audio loop></audio><div id="test-player">${player}</div></main></body></html>`,
+    { headers: { 'content-type': 'text/html; charset=utf-8' } },
+  )
+}
 
-  const online = webContents.getAllWebContents().find((contents) => contents !== local)
-  assert.ok(online)
-  const onlineView = window.contentView.children.find(view => view.webContents === online)
-  assert.ok(onlineView?.getVisible())
-  await online.executeJavaScript(`window.testMarker = "original VK page"; ${audio}.play()`, true)
-  await waitUntil(() => online.isCurrentlyAudible())
+export async function checkPlayback(window, online) {
+  const run = (script, userGesture = false) => online.executeJavaScript(script, userGesture)
+  const documentState = () => run(`[document.querySelectorAll("[data-vk-player-download]").length,
+    Boolean(${downloadHost}?.closest("[data-track-actions]")),
+    ${downloadButton}?.getAttribute("aria-label") ?? null]`)
+  const hasButton = async () => (await documentState())[0] === 1
+  const buttonMissing = async () => (await documentState())[0] === 0
+  assert.equal(await buttonMissing(), true)
 
   const mp3Metadata = { title: 'Прямой сигнал: MP3', artist: 'Тестовый исполнитель', album: 'Синтетический альбом',
     artwork: [{ src: coverUrl }] }
   const aacMetadata = { title: 'Фрагменты AAC', artist: 'Тестовый исполнитель', album: 'Синтетический альбом' }
-  const useDirectTrack = () => online.executeJavaScript(`(async () => {
-    navigator.mediaSession.metadata = new MediaMetadata(${JSON.stringify(mp3Metadata)})
-    const track = ${audio}
-    track.src = ${JSON.stringify(mp3Url)}
-    await track.play().catch(error => { throw new Error(error.message) })
-  })()`, true)
-  await useDirectTrack()
-  await checkAddTrack(online, run, mp3Metadata)
-  const exportFolder = mkdtempSync(join(tmpdir(), 'vk-music-export-test-'))
-  const mp3File = join(exportFolder, 'Тестовый исполнитель — Прямой сигнал MP3.mp3')
-  const aacName = 'Тестовый исполнитель — Фрагменты AAC.m4a'
-  const exportedTrack = join(exportFolder, aacName)
-  const openDialog = dialog.showOpenDialog
-  dialog.showOpenDialog = async () => {
-    // Later changes in the page must not change which tags belong to the captured source.
-    await online.executeJavaScript('navigator.mediaSession.metadata = new MediaMetadata({ title: "Следующий трек" }); void 0')
-    return { canceled: false, filePaths: [exportFolder] }
+  const showTrack = metadata => run(`
+    navigator.mediaSession.metadata = new MediaMetadata(${JSON.stringify(metadata)})
+    document.querySelector('[data-track-title]').textContent = navigator.mediaSession.metadata.title
+    document.querySelector('[data-track-artist]').textContent = navigator.mediaSession.metadata.artist
+  `)
+  const clickDownload = async () => {
+    const point = await run(`(() => {
+      const box = ${downloadButton}.getBoundingClientRect()
+      return { x: Math.floor(box.x + box.width / 2), y: Math.floor(box.y + box.height / 2) }
+    })()`)
+    window.focus()
+    online.focus()
+    const event = { ...point, button: 'left', clickCount: 1 }
+    online.sendInputEvent({ ...event, type: 'mouseDown' })
+    online.sendInputEvent({ ...event, type: 'mouseUp' })
   }
+
+  await showTrack(mp3Metadata)
+  await run(`(async () => {
+    const track = document.querySelector('audio')
+    track.src = ${JSON.stringify(mp3Url)}
+    await track.play()
+  })()`, true)
+  assert.equal(online.isAudioMuted(), false)
+  await waitUntil(hasButton, 'The current MP3 action was not added.')
+  assert.deepEqual(await documentState(), [1, true, 'Скачать текущий трек'])
+
+  await run(`(() => {
+    const duplicate = document.querySelector('#test-player section').cloneNode(true)
+    duplicate.querySelector('[data-vk-player-download]')?.remove()
+    duplicate.id = 'duplicate-player'
+    document.querySelector('main').append(duplicate)
+  })()`)
+  await waitUntil(buttonMissing, 'Download action was shown for ambiguous current-track controls.')
+  await run(`document.querySelector('#duplicate-player').remove()`)
+  await waitUntil(hasButton, 'The action did not reappear after the controls became unambiguous.')
+
+  await run(`history.pushState(null, '', '/'); void 0`)
+  await waitUntil(buttonMissing, 'The action remained visible outside the music route.')
+  await run(`history.pushState(null, '', '/audios123?section=all'); void 0`)
+  await waitUntil(hasButton, 'The action did not appear on the music SPA route.')
+  await run(`(() => {
+    const group = document.querySelector('[data-track-actions]')
+    const replacement = group.cloneNode(true)
+    replacement.querySelector('[data-vk-player-download]')?.remove()
+    const rail = document.createElement('div')
+    rail.style.cssText = 'display:flex; align-items:center; gap:4px'
+    const dislike = replacement.querySelector('button')
+    const lyrics = document.createElement('button')
+    lyrics.setAttribute('aria-label', 'Текст песни')
+    lyrics.innerHTML = '<svg class="vkuiIcon--text_tt_outline_24" width="24" height="24"></svg>'
+    lyrics.querySelector('svg').style.transform = 'translateY(-3px)'
+    for (const action of [dislike, lyrics]) {
+      const item = document.createElement('div')
+      item.style.cssText = 'display:flex; margin-inline:2px; width:36px; height:28px'
+      action.style.cssText = 'display:grid; place-items:center; width:100%; height:100%; padding:0; border:0'
+      item.append(action)
+      rail.append(item)
+    }
+    replacement.append(rail)
+    group.replaceWith(replacement)
+  })()`)
+  await waitUntil(hasButton, 'The action did not survive a player rerender.')
+  assert.deepEqual(await documentState(), [1, true, 'Скачать текущий трек'])
+  const placement = await run(`(() => {
+    const reference = document.querySelector('[aria-label="Текст песни"]')
+    const download = ${downloadHost}
+    const centerY = element => {
+      const rect = element.getBoundingClientRect()
+      return rect.top + rect.height / 2
+    }
+    const nearest = download.previousElementSibling
+    return {
+      followsReference: nearest === reference || nearest === reference.parentElement,
+      width: download.getBoundingClientRect().width,
+      height: download.getBoundingClientRect().height,
+      glyphOffset: Math.abs(centerY(reference.querySelector('svg')) - centerY(download.shadowRoot.querySelector('svg'))),
+    }
+  })()`)
+  assert.ok(placement.followsReference && placement.width === 36 && placement.height === 28 && placement.glyphOffset <= 1,
+    `The download action did not align with the adjacent VK control: ${JSON.stringify(placement)}`)
+  await run(`(() => {
+    const item = document.querySelector('[aria-label="Текст песни"]').parentElement
+    item.style.width = '40px'
+    item.style.flex = '0 0 40px'
+  })()`)
+  const nativeResize = () => run(`(() => {
+    const item = document.querySelector('[aria-label="Текст песни"]').parentElement
+    const download = ${downloadHost}
+    return { nativeWidth: item.getBoundingClientRect().width, downloadWidth: download?.getBoundingClientRect().width,
+      fittedWidth: download?.style.getPropertyValue('--download-width'), hidden: document.hidden }
+  })()`)
+  await waitUntil(async () => {
+    const { nativeWidth, downloadWidth } = await nativeResize()
+    return nativeWidth >= 39 && Math.abs(downloadWidth - nativeWidth) < 1
+  }, 'The download action did not follow a resized native control.').catch(async (error) => {
+    throw new Error(`${error.message} ${JSON.stringify(await nativeResize())}`, { cause: error })
+  })
+
+  await run(`(() => {
+    const main = document.querySelector('main')
+    main.id = 'page_body'
+    main.style.minHeight = '175vh'
+    const player = document.querySelector('#test-player section')
+    player.dataset.testid = 'AudioPagePlayer'
+    const compact = player.cloneNode(true)
+    compact.querySelector('[data-vk-player-download]').remove()
+    compact.removeAttribute('data-testid')
+    compact.id = 'top_audio_player'
+    const header = document.createElement('header')
+    header.id = 'page_header_cont'
+    header.style.cssText = 'position: sticky; top: 0; height: 92px; z-index: 1'
+    header.append(compact)
+    main.before(header)
+  })()`)
+  const inPlayer = (selector) => run(`Boolean(${downloadHost}?.closest(${JSON.stringify(selector)})) &&
+    document.querySelectorAll('[data-vk-player-download]').length === 1`)
+  await waitUntil(async () => await run('!document.getElementById("top_audio_player").getClientRects().length') && inPlayer('#page_body'),
+    'The main player did not keep its download button while on screen.')
+  await run('window.scrollTo(0, 420)')
+  await waitUntil(() => inPlayer('#top_audio_player'), 'The compact player lost the download button after scrolling.')
+    .catch(async (error) => {
+      const state = await run(`(() => {
+        const compact = document.getElementById('top_audio_player')
+        return { scrollY, height: innerHeight, scrollHeight: document.scrollingElement.scrollHeight,
+          mainTop: document.querySelector('#test-player section').getBoundingClientRect().top,
+          mainVisible: document.documentElement.hasAttribute('data-vk-music-main-player-visible'),
+          compactDisplay: getComputedStyle(compact).display, downloadPlayer: ${downloadHost}?.closest('section')?.id, hidden: document.hidden }
+      })()`)
+      throw new Error(`${error.message} ${JSON.stringify(state)}`, { cause: error })
+    })
+  await run('window.scrollTo(0, 0)')
+  await waitUntil(() => inPlayer('#page_body'), 'The download button did not return to the main player.')
+  await run(`(() => {
+    document.getElementById('page_header_cont').remove()
+    const main = document.getElementById('page_body')
+    main.removeAttribute('id')
+    main.style.removeProperty('min-height')
+    document.querySelector('#test-player section').removeAttribute('data-testid')
+  })()`)
+
+  const exportFolder = mkdtempSync(join(app.getPath('userData'), 'export-'))
+  const mp3File = join(exportFolder, 'Тестовый исполнитель — Прямой сигнал MP3.mp3')
+  const exportedTrack = join(exportFolder, 'Тестовый исполнитель — Фрагменты AAC.m4a')
+  const openDialog = dialog.showOpenDialog
+  let requests = 0
+  let cancel = true
+  const chooseExportFolder = async () => {
+    requests++
+    return cancel ? { canceled: true, filePaths: [] } : { canceled: false, filePaths: [exportFolder] }
+  }
+  dialog.showOpenDialog = chooseExportFolder
   try {
-    assert.equal(await run('window.vkMusic.saveVkTrack()'), 'saved')
+    await run(`${downloadButton}.click(); void 0`, true)
+    await setTimeout(80)
+    assert.equal(requests, 0, 'A page script invoked the download dialog.')
+
+    await clickDownload()
+    await waitUntil(() => requests === 1, 'A trusted click did not open the export dialog.')
+    await waitUntil(() => run(`${downloadButton}?.getAttribute('aria-disabled') === 'false'`), 'The action stayed busy after cancellation.')
+    assert.deepEqual(readdirSync(exportFolder), [])
+
+    cancel = false
+    await clickDownload()
+    await waitUntil(() => run(`${downloadHost}?.getAttribute('data-vk-player-download') === 'saved'`), 'The MP3 download did not finish.')
     const { common } = await parseFile(mp3File)
     assert.deepEqual([common.title, common.artist, common.album], [mp3Metadata.title, mp3Metadata.artist, undefined])
     assert.equal(common.picture[0].format, 'image/png')
+    assert.equal(requests, 2)
 
-    await online.executeJavaScript(`(async () => {
+    await showTrack(aacMetadata)
+    await run(`(async () => {
       const manifest = await fetch(${JSON.stringify(manifestUrl)}, { credentials: 'omit' })
       if (!manifest.ok) throw new Error('Synthetic manifest was unavailable.')
       await manifest.text()
-      navigator.mediaSession.metadata = new MediaMetadata(${JSON.stringify(aacMetadata)})
-      const player = document.createElement('div')
-      player.className = 'ModernAudioPlayer'
-      player.textContent = ${JSON.stringify(aacMetadata.title + ' ' + aacMetadata.artist)}
       const cover = document.createElement('div')
       cover.className = 'audio_page_player__cover'
       cover.style.cssText = 'width: 16px; height: 16px; background-image: url(${coverUrl})'
+      const player = document.querySelector('#test-player section')
+      player.className = 'ModernAudioPlayer'
       player.append(cover)
-      document.body.append(player)
-      const track = ${audio}
+      const track = document.querySelector('audio')
       const source = new MediaSource()
       const opened = new Promise(resolve => source.addEventListener('sourceopen', resolve, { once: true }))
       track.src = URL.createObjectURL(source)
@@ -282,59 +293,25 @@ export async function checkPlayback(window, sample) {
       source.endOfStream()
       await track.play()
     })()`, true)
-    assert.equal(await run('window.vkMusic.saveVkTrack()'), 'saved')
+    await waitUntil(hasButton, 'The current AAC action was not added.')
+    window.focus()
+    online.focus()
+    assert.equal(await run(`(() => {
+      const button = ${downloadButton}
+      button.focus()
+      return button.getRootNode().activeElement === button
+    })()`), true)
+    online.sendInputEvent({ type: 'keyDown', keyCode: 'Space' })
+    online.sendInputEvent({ type: 'keyUp', keyCode: 'Space' })
+    await waitUntil(() => requests === 3, 'The keyboard action did not open the export dialog.')
+    await waitUntil(() => run(`${downloadHost}?.getAttribute('data-vk-player-download') === 'saved'`), 'The M4A download did not finish.')
     const { common: aacTags } = await parseFile(exportedTrack)
     assert.deepEqual([aacTags.title, aacTags.artist, aacTags.album], [aacMetadata.title, aacMetadata.artist, undefined])
     assert.equal(aacTags.picture[0].format, 'image/png')
-    await useDirectTrack()
-    await online.executeJavaScript('navigator.mediaSession.metadata = null; void 0')
-    assert.equal(await run('window.vkMusic.saveVkTrack()'), 'saved-with-incomplete-metadata')
-    assert.deepEqual(readFileSync(join(exportFolder, 'VK Music.mp3')), mp3)
-    await useDirectTrack()
+    assert.deepEqual(readdirSync(exportFolder).toSorted(), [
+      'Тестовый исполнитель — Прямой сигнал MP3.mp3', 'Тестовый исполнитель — Фрагменты AAC.m4a',
+    ].toSorted())
   } finally {
     dialog.showOpenDialog = openDialog
   }
-
-  const navigate = (index) => run(`document.querySelectorAll("nav button")[${index}].click()`)
-  for (const section of [1, 2, 3]) {
-    await navigate(section)
-    await waitUntil(() => !onlineView.getVisible())
-    assert.equal(online.isDestroyed(), false)
-    assert.equal(online.isAudioMuted(), false)
-    assert.equal(await online.executeJavaScript(`!${audio}.paused`), true)
-    await navigate(0)
-    await waitUntil(() => onlineView.getVisible())
-    assert.equal(await online.executeJavaScript('window.testMarker'), 'original VK page')
-  }
-
-  await navigate(1)
-  await waitUntil(() => !onlineView.getVisible())
-  dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [exportedTrack] })
-  try {
-    await run('Array.from(document.querySelectorAll("main section:not([hidden]) button")).find(button => button.textContent === "Выбрать локальный трек").click()')
-    await waitUntil(() => run(`document.querySelector('footer')?.textContent.includes(${JSON.stringify(aacName)})`))
-  } finally {
-    dialog.showOpenDialog = openDialog
-  }
-  await run('Array.from(document.querySelectorAll("main section:not([hidden]) button")).find(button => button.textContent === "Включить офлайн-воспроизведение").click()')
-  await waitUntil(sourceReady)
-  assert.equal(online.isDestroyed(), false)
-  assert.equal(online.isAudioMuted(), true)
-  assert.equal(local.isAudioMuted(), false)
-  await run(`${audio}.play()`)
-  await waitUntil(() => local.isCurrentlyAudible())
-  await run(`(() => { ${audio}.currentTime = 0.8 })()`)
-  await waitUntil(() => run(`!${audio}.seeking && ${audio}.currentTime >= 0.79`))
-
-  await navigate(0)
-  await waitUntil(() => onlineView.getVisible())
-  assert.equal(online.isAudioMuted(), true)
-  assert.equal(await online.executeJavaScript('window.testMarker'), 'original VK page')
-  await run('Array.from(document.querySelectorAll("header button")).find(button => button.textContent === "Включить звук VK").click()')
-  await waitUntil(() => !online.isAudioMuted())
-  assert.equal(local.isAudioMuted(), true)
-
-  await run('Array.from(document.querySelectorAll("header button")).find(button => button.textContent === "Закрыть VK Музыку").click()')
-  await waitUntil(() => online.isDestroyed())
-  assert.equal(local.isAudioMuted(), false)
 }

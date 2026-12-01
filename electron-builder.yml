@@ -1,0 +1,20 @@
+appId: org.vkmusicdesktop.player
+productName: VK Music Desktop
+directories:
+  output: release
+files:
+  - out/**/*
+electronFuses:
+  runAsNode: false
+  enableCookieEncryption: true
+win:
+  executableName: VKMusicDesktop
+  icon: assets/icons/player.ico
+  target:
+    - target: nsis
+      arch: x64
+nsis:
+  artifactName: vk-music-desktop-${version}-windows-${arch}.${ext}
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true

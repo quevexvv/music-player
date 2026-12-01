@@ -1,37 +1,38 @@
 import { ipcRenderer } from 'electron'
-import { vkAddCurrentTrack, vkMusicCommands, vkPageRequestChannel, vkReadTrack, vkReadTrackMembership, vkRemoveCurrentTrack } from '../shared/vk-music'
+import { vkPageRequestChannel, vkReadTrack } from '../shared/vk-music'
 import type { VkPageRequest } from '../shared/vk-music'
-import { changeCurrentVkTrack, readCurrentVkTrackMembership } from './vk-add-track'
-import { readVkMusicDocument } from './vk-music-document'
+import { getMusicHomeRedirect, isVkMusicPage, isVkSiteOrigin } from '../shared/vk-navigation'
+import { installVkDownloadButton } from './vk-download-button'
+import { installVkMusicContent } from './vk-music-content'
+import { installVkMusicLayout } from './vk-music-layout'
 import { observeVkSource, readVkSource } from './vk-source'
 
-const vkOrigins = ['https://vk.ru', 'https://vk.com']
-if (process.isMainFrame && vkOrigins.includes(location.origin)) {
+if (process.isMainFrame && isVkSiteOrigin(location.origin)) {
+  window.navigation.addEventListener('currententrychange', redirectRemovedSection)
   observeVkSource()
   listenForRequests()
+  installVkMusicLayout()
+  installVkDownloadButton(installVkMusicContent())
+}
+
+function redirectRemovedSection(): void {
+  const destination = getMusicHomeRedirect(location.href)
+  if (destination) location.replace(destination)
 }
 
 function listenForRequests(): void {
-  ipcRenderer.on(vkPageRequestChannel, async (event, request: VkPageRequest) => {
+  ipcRenderer.on(vkPageRequestChannel, (event, request: VkPageRequest) => {
     const [port] = event.ports
     if (!port) return
 
     try {
-      if (!request ||
+      if (request?.command !== vkReadTrack ||
         !Number.isFinite(request.deadline) || Date.now() >= request.deadline ||
-        location.origin !== request.origin || !vkOrigins.includes(location.origin) || location.pathname !== '/audio') {
+        location.href !== request.url || !isVkMusicPage(location.href)) {
         return
       }
 
-      if (request.command === vkReadTrack) port.postMessage(readVkSource())
-      else if (request.command === vkReadTrackMembership) port.postMessage(readCurrentVkTrackMembership(document))
-      else if (request.command === vkAddCurrentTrack) port.postMessage(await changeCurrentVkTrack(document, request.deadline))
-      else if (request.command === vkRemoveCurrentTrack) {
-        if (typeof request.trackKey === 'string') {
-          port.postMessage(await changeCurrentVkTrack(document, request.deadline, request.trackKey))
-        }
-      }
-      else if (vkMusicCommands.includes(request.command)) port.postMessage(readVkMusicDocument(document, request.command))
+      port.postMessage(readVkSource())
     } catch {
       // A changed or closed VK document may no longer be able to reply.
     } finally {

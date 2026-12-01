@@ -1,216 +1,44 @@
-/* Hallmark · scope: app · genre: atmospheric
- * built: the project · redesign: polish · v2.0.0 */
-.header {
-  background: var(--surface);
+/* Hallmark · shape: app screen · genre: atmospheric · theme: project tokens · v2.0.0 */
+/* Keep the connection status and retry action together while VK is unavailable. */
+.status {
+  margin: min(18vh, 8rem) auto 0;
+  max-width: 32rem;
+  padding-inline: var(--space-6);
 }
 
-.navigation,
-.actions {
-  box-sizing: border-box;
-  height: 56px;
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: 0 var(--space-6);
-  border-bottom: 1px solid var(--border);
-  overflow-x: auto;
-  white-space: nowrap;
-}
-
-.navigation h1 {
-  font-size: 18px;
-  min-width: 0;
-  overflow-wrap: break-word;
-  text-wrap: balance;
-  margin: 0 var(--space-2) 0 0;
-}
-
-.navigation nav {
-  display: flex;
-  gap: var(--space-1);
-}
-
-.header button,
-.content button {
-  border: 1px solid var(--control-border);
-  border-radius: var(--radius);
-  padding: var(--space-1) var(--space-2);
-  min-height: 36px;
-  background: transparent;
-  color: var(--text);
-  font: inherit;
-}
-
-.header button:not(:disabled),
-.content button:not(:disabled) {
-  cursor: pointer;
-}
-
-.header button:hover:not(:disabled),
-.content button:hover:not(:disabled),
-.header button[aria-current] {
-  background: var(--selected);
-  border-color: var(--accent);
-}
-
-.header button:active:not(:disabled),
-.content button:active:not(:disabled) {
-  border-color: var(--accent);
-  box-shadow: inset 0 0 0 1px var(--accent);
-}
-
-.content button.primary:not(:disabled) {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-ink);
-  font-weight: 600;
-}
-
-.content button.primary:hover:not(:disabled) {
-  box-shadow: inset 0 0 0 1px var(--accent-ink);
-}
-
-.content button.primary:active:not(:disabled) {
-  border-color: var(--accent-ink);
-}
-
-.header button:focus-visible,
-.content button:focus-visible,
-.player audio:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-
-.header button:disabled,
-.content button:disabled {
-  opacity: 0.55;
-}
-
-.content {
-  box-sizing: border-box;
-  flex: 1;
-  width: 100%;
-  max-width: 1120px;
-  margin-inline: auto;
-  padding: var(--space-6);
-}
-
-.content section {
-  max-width: 680px;
-}
-
-.content h2 {
-  margin: 0 0 var(--space-4);
-  font-size: 22px;
+.status h1 {
+  margin: 0;
   min-width: 0;
   overflow-wrap: break-word;
   text-wrap: balance;
 }
 
-.content p,
-.saveStatus {
+.status p {
   color: var(--muted);
 }
 
-.saveStatus:empty {
-  display: none;
-}
-
-.settings {
-  display: grid;
-  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
-  align-items: start;
-  gap: var(--space-4);
-}
-
-.session {
-  padding: var(--space-6);
-  border-top: 1px solid var(--border);
-}
-
-.player {
-  position: sticky;
-  bottom: 0;
-  z-index: 1;
-  background: var(--surface);
-  border-top: 1px solid var(--border);
-}
-
-.playerContent {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2) var(--space-6);
-  max-width: 1120px;
-  margin-inline: auto;
-  padding: var(--space-2) var(--space-6);
-}
-
-.playerContent p {
-  flex: 1 1 12rem;
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-
-.player audio {
-  width: min(100%, 360px);
-}
-
-@media (max-width: 700px) {
-  .settings {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-@media (max-width: 480px) {
-  .navigation {
-    height: auto;
-    flex-wrap: wrap;
-    padding: var(--space-2) var(--space-4);
-  }
-
-  .navigation nav {
-    max-width: 100%;
-    flex-wrap: wrap;
-  }
-
-  .content {
-    padding-inline: var(--space-4);
-  }
-}
-
-.content .librarySection {
-  max-width: none;
-}
-
-.queueControls {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-}
-
-.queueControls button,
-.queueControls select {
-  min-height: 36px;
-  padding: var(--space-1) var(--space-2);
+.status button {
+  min-height: 44px;
+  padding-inline: var(--space-4);
   border: 1px solid var(--control-border);
   border-radius: var(--radius);
   background: var(--surface);
   color: var(--text);
   font: inherit;
+  cursor: pointer;
 }
 
-.queueControls button:hover:not(:disabled),
-.queueControls button[aria-pressed='true'],
-.actions button[aria-pressed='true'] {
-  background: var(--selected);
+.status button:hover:enabled,
+.status button:active:enabled {
   border-color: var(--accent);
+  background: var(--selected);
 }
 
-.queueControls button:focus-visible,
-.queueControls select:focus-visible {
+.status button:disabled {
+  cursor: progress;
+}
+
+.status button:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }

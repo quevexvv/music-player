@@ -1,15 +1,25 @@
 # Локальная разработка
 
-Установите Node.js из `.node-version` с комплектным npm, указанным в `package.json`.
-Понадобится графическая сессия для запуска Electron.
+Установите Node.js из [`.node-version`](../.node-version) с комплектным npm и запустите в графической сессии.
 
 ```sh
 npm ci
 npm run dev
 ```
 
-При первом запуске Electron скачивает свой бинарник. Команда `npm run dev` подготавливает его и включает шифрование cookies на Linux. При ручном запуске бандла выполните `npm run prepare:electron` до запуска.
+Для запуска уже собранного приложения без Vite выполните из корня проекта:
 
-`npm run build` собирает main, preload и renderer в `out/`.
-`npm run typecheck`, `npm run lint` и `npm test` проверяют исходники и запускают unit-тесты.
-После сборки `npm run test:integration` запускает Electron с временным профилем и проверяет офлайн-старт, IPC и локальный аудиопротокол.
+```sh
+npm run prepare:electron
+npm run build
+```
+
+На Linux запустите `./node_modules/electron/dist/electron .`, на Windows — `.\node_modules\electron\dist\electron.exe .`. Electron берёт точку входа из `package.json`, а сборка находится в каталоге `out/`. Подготовка локального бинарника включает шифрование cookies на Linux.
+
+```sh
+npm run typecheck
+npm run lint
+npm test
+```
+
+Команды запуска Electron на синтетических страницах описаны в [руководстве по проверкам](testing.md).
