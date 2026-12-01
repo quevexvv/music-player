@@ -1,0 +1,63 @@
+name: Linux Release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to build and upload
+        required: true
+        default: v0.1.0
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event_name == 'release' && github.event.release.tag_name || github.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - run: npm ci
+      - run: npm run prepare:electron
+      - run: npm run build
+      - run: npm run dist:linux
+      - name: Verify build and create checksum
+        id: verify
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ "$RELEASE_TAG" != "v$(node -p "require('./package.json').version")" ]]; then
+            echo "Release tag does not match package.json version." >&2
+            exit 1
+          fi
+          appimages=(release/vk-music-desktop-*-linux-x64.AppImage)
+          if [[ ${#appimages[@]} -ne 1 || ! -f "${appimages[0]}" ]]; then
+            echo "Expected exactly one Linux x64 AppImage." >&2
+            exit 1
+          fi
+          sha256sum "${appimages[0]}" > release/SHA256SUMS-linux.txt
+          echo "appimage=${appimages[0]}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-x64
+          path: |
+            ${{ steps.verify.outputs.appimage }}
+            release/SHA256SUMS-linux.txt
+          compression-level: 0
+          if-no-files-found: error
+      - name: Upload assets to GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          APPIMAGE: ${{ steps.verify.outputs.appimage }}
+        run: gh release upload "$RELEASE_TAG" "$APPIMAGE" release/SHA256SUMS-linux.txt --clobber

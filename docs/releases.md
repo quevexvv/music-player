@@ -1,6 +1,23 @@
-# Установщик для Windows
+# Сборки для Linux и Windows
 
-На Windows x64 установите версию Node.js из [`.node-version`](../.node-version) и выполните:
+## Linux x64
+
+Установите версию Node.js из [`.node-version`](../.node-version) и выполните:
+
+```sh
+npm ci
+npm run prepare:electron
+npm run build
+npm run dist:linux
+```
+
+Файл `vk-music-desktop-<версия>-linux-x64.AppImage` появится в каталоге `release/`. Для запуска AppImage может потребоваться FUSE 2 в системе. Node.js нужен только для сборки.
+
+Workflow `Linux Release` собирает AppImage и SHA-256, сохраняет их как артефакт `linux-x64` и прикладывает к опубликованному GitHub-релизу. Чтобы добавить сборку к уже опубликованному релизу, запустите workflow вручную и укажите его тег, например `v0.1.0`.
+
+## Windows x64
+
+Установите версию Node.js из [`.node-version`](../.node-version) и выполните:
 
 ```powershell
 npm ci

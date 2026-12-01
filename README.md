@@ -19,7 +19,7 @@ npm run dev
 
 See the [development guide](docs/development.md) to build and run the compiled app. Target environments and audio support are described in [compatibility](docs/compatibility.md).
 
-For Windows x64, see [building the installer](docs/releases.md).
+For Linux x64 AppImage and the Windows x64 installer, see [building releases](docs/releases.md).
 
 ## Save a track
 

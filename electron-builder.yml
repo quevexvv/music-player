@@ -7,6 +7,11 @@ files:
 electronFuses:
   runAsNode: false
   enableCookieEncryption: true
+linux:
+  category: AudioVideo
+  target:
+    - AppImage
+  artifactName: vk-music-desktop-${version}-linux-x64.${ext}
 win:
   executableName: VKMusicDesktop
   icon: assets/icons/player.ico
