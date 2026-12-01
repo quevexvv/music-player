@@ -1,22 +1,8 @@
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { app, BrowserWindow, protocol, session } from 'electron'
-import { mkdir } from 'node:fs/promises'
-import { libraryChangedChannel } from '../shared/library'
-import { localAudioScheme } from '../shared/local-track'
-import { registerLibrary } from './ipc/library'
-import { LocalLibrary } from './library/library'
-import { registerLocalTrack } from './ipc/local-track'
+import { app, BrowserWindow } from 'electron'
 import { registerVkView } from './ipc/vk-view'
-import { LocalTrackRegistration } from './library/local-track'
-import { registerAppearance } from './storage/appearance'
-import { registerLocalAudio } from './protocols/local-audio'
 import { VkView } from './vk/view'
-
-protocol.registerSchemesAsPrivileged([{
-  scheme: localAudioScheme,
-  privileges: { standard: true, secure: true, stream: true },
-}])
 
 async function createWindow(): Promise<void> {
   const rendererFile = join(__dirname, '../renderer/index.html')
@@ -28,7 +14,8 @@ async function createWindow(): Promise<void> {
   }
 
   const window = new BrowserWindow({
-    width: 960,
+    title: 'VK Music',
+    width: 1040,
     height: 640,
     minWidth: 560,
     webPreferences: {
@@ -44,17 +31,6 @@ async function createWindow(): Promise<void> {
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-frame-navigate', (event) => event.preventDefault())
   window.webContents.on('will-redirect', (event) => event.preventDefault())
-  const tracks = new LocalTrackRegistration(join(app.getPath('userData'), 'local-track.json'))
-  const profile = app.getPath('userData')
-  await mkdir(profile, { recursive: true })
-  const library = new LocalLibrary(profile, () => {
-    if (!window.webContents.isDestroyed()) window.webContents.send(libraryChangedChannel)
-  })
-  registerLocalAudio(session.defaultSession, tracks, library)
-  registerLibrary(window, rendererUrl.href, library)
-  registerAppearance(window, rendererUrl.href, join(profile, 'appearance.json'))
-  window.once('closed', () => library.close())
-  registerLocalTrack(window, rendererUrl.href, tracks, () => library.database.selectSingleFile())
   registerVkView(window, rendererUrl.href, new VkView(window))
 
   await window.loadURL(rendererUrl.href)

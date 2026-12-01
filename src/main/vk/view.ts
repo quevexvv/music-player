@@ -1,23 +1,22 @@
 import { once } from 'node:events'
-import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { app, dialog, session, WebContentsView } from 'electron'
-import type { BrowserWindow, Session } from 'electron'
-import { vkAddCurrentTrack, vkCaptureFailures, vkReadTrack, vkReadTrackMembership, vkRemoveCurrentTrack } from '../../shared/vk-music'
-import type { VkMusicCommand, VkMusicResult } from '../../shared/vk-music'
-import { isVkTrackKey, vkAddTrackFailures, vkAddTrackResults } from '../../shared/vk-view'
-import type { VkAddTrackResult, VkSaveResult, VkSessionMode, VkSessionNotice, VkTrackMembership } from '../../shared/vk-view'
+import type { BrowserWindow, Session, WebContents, WebFrameMain } from 'electron'
+import { vkWindowUnavailableChannel } from '../../shared/app-bridge'
+import { vkCaptureFailures } from '../../shared/vk-music'
+import { getMusicHomeRedirect } from '../../shared/vk-navigation'
+import type { VkSaveResult, VkSessionMode } from '../../shared/vk-view'
 import { decodeWebp } from './artwork'
 import { mediaUrl } from './dash'
 import { audioCdnDomains, directAudioUrl, readDirectTrack } from './direct-audio'
-import { commandVkMusic, requestVkPage } from './music'
+import { requestVkTrackSource } from './page-request'
 import { isAllowedVkNavigation, isVkMusicPage, vkMusicUrl } from './navigation'
 import type { TrackResolutionStats } from './save-track'
 import { publishTrack, readSnapshot, resolveDirectTrack, resolveTrack } from './save-track'
 import { getVkSessionMode } from './session-protection'
 import { prepareTrackExport } from './track-metadata'
 
-const vkToolbarHeight = 112
+const vkLoadTimeoutMs = 12000
 const savedPartition = 'vk-protected'
 const diagnosticMedia = new Map([
   ['application/dash+xml', 'dash'],
@@ -33,42 +32,30 @@ const diagnosticMedia = new Map([
 export class VkView {
   private view?: WebContentsView
   private closing?: Promise<void>
-  private visible = false
-  private playbackEnabled = false
+  private siteUnavailable = false
   private browserSession?: Session
   private mode?: Promise<VkSessionMode>
   private openRequest = 0
-  private clearingSession?: Promise<VkSessionNotice | void>
   private readonly manifests = new Set<string>()
   private readonly directAudio = new Map<string, { url: URL, length?: number }>()
   private readonly directRedirects = new Map<number, string>()
   private readonly mediaDiagnostics = new Set<string>()
   private readonly diagnoseMedia = !app.isPackaged && Boolean(process.env.ELECTRON_RENDERER_URL)
-  private readonly mixDiagnostics = new Set<string>()
   private page = new AbortController()
 
   constructor(private readonly window: BrowserWindow) {
     this.window.on('resize', () => this.resize())
-    this.window.on('close', (event) => {
-      if (!this.clearingSession) {
-        this.close()
-        return
-      }
-
-      event.preventDefault()
-      void this.clearingSession.then((notice) => {
-        if (!notice && !this.window.isDestroyed()) this.window.close()
-      }, () => {})
-    })
+    this.window.on('close', () => { void this.close() })
   }
 
-  async open(): Promise<void> {
-    if (this.view) return
+  async start(): Promise<void> {
+    if (this.view && !this.siteUnavailable) return
+    if (this.view) void this.close()
 
     const request = ++this.openRequest
     await this.closing
     const browserSession = await this.getSession()
-    if (request !== this.openRequest) return
+    if (request !== this.openRequest || this.window.isDestroyed()) return
 
     const view = new WebContentsView({
       webPreferences: {
@@ -87,50 +74,60 @@ export class VkView {
     view.webContents.on('will-frame-navigate', guardNavigation)
     view.webContents.on('will-redirect', guardNavigation)
     view.webContents.on('did-start-navigation', (event) => {
-      if (event.isMainFrame && !event.isSameDocument) this.resetMedia()
+      if (event.isMainFrame && !event.isSameDocument && this.view === view) this.resetMedia()
     })
-    view.webContents.on('render-process-gone', () => this.resetMedia())
+    view.webContents.on('render-process-gone', () => {
+      if (this.view !== view) return
+      this.resetMedia()
+      this.reportSiteUnavailable()
+    })
+    view.webContents.on('did-fail-load', (_event, code, _description, _url, isMainFrame) => {
+      if (isMainFrame && code !== -3 && this.view === view) this.reportSiteUnavailable()
+    })
     view.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
 
-    view.setVisible(this.visible)
-    view.webContents.setAudioMuted(!this.playbackEnabled)
+    view.setVisible(false)
     this.view = view
     this.window.contentView.addChildView(view)
     this.resize()
 
-    const readiness = new AbortController()
     try {
-      const contents = view.webContents
-      // The controls can run once the document is ready, even if assets are still loading.
-      const documentReady = once(contents, 'dom-ready', { signal: readiness.signal })
-      const load = Promise.resolve().then(() => contents.loadURL(vkMusicUrl))
-      await Promise.race([documentReady, load])
+      await this.loadMusicPage(view.webContents)
+      if (this.view === view && this.siteUnavailable) throw new Error('VK Music did not load.')
     } catch {
       if (this.view === view) {
-        this.close()
+        void this.close()
         throw new Error('Could not open VK Music.')
       }
+    }
+    if (this.view === view) {
+      view.setVisible(true)
+      view.webContents.focus()
+    }
+  }
+
+  private async loadMusicPage(contents: WebContentsView['webContents']): Promise<void> {
+    const readiness = new AbortController()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      // The controls can run once the document is ready, even if assets are still loading.
+      const documentReady = once(contents, 'dom-ready', { signal: readiness.signal })
+      const timeout = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error('VK page load timed out.'))
+          if (!contents.isDestroyed()) contents.stop()
+        }, vkLoadTimeoutMs)
+      })
+      await Promise.race([documentReady, contents.loadURL(vkMusicUrl), timeout])
     } finally {
       readiness.abort()
+      clearTimeout(timer)
     }
   }
 
-  setVisible(visible: boolean): void {
-    this.visible = visible
-    this.view?.setVisible(visible)
-  }
-
-  setPlaybackEnabled(enabled: boolean): void {
-    const contents = this.view?.webContents
-    if (contents && !contents.isDestroyed()) {
-      contents.setAudioMuted(!enabled)
-      if (contents.isAudioMuted() === enabled) throw new Error('VK audio output did not change.')
-    }
-    this.playbackEnabled = enabled
-  }
-
-  close(): Promise<void> | undefined {
+  private close(): Promise<void> | undefined {
     this.openRequest++
+    this.siteUnavailable = false
     this.resetMedia()
     if (!this.view) return this.closing
 
@@ -154,61 +151,24 @@ export class VkView {
     return this.closing
   }
 
-  logout(): Promise<VkSessionNotice | void> {
-    this.close()
-    this.clearingSession ??= this.clearSession().finally(() => {
-      this.clearingSession = undefined
-    })
-    return this.clearingSession
+  private reportSiteUnavailable(): void {
+    if (this.siteUnavailable) return
+    this.siteUnavailable = true
+    this.view?.setVisible(false)
+    if (!this.window.webContents.isDestroyed()) this.window.webContents.send(vkWindowUnavailableChannel)
   }
 
-  status(): Promise<VkSessionMode> {
-    this.mode ??= getVkSessionMode()
-    return this.mode
-  }
-
-  async music(command: VkMusicCommand): Promise<VkMusicResult> {
-    const result = await commandVkMusic(this.view?.webContents, command)
-    if (this.diagnoseMedia && result.failure && result.probe) {
-      const { scopes, controls, labelled, icons, kinds } = result.probe
-      const line = `[VK mix] command=${command} failure=${result.failure} scopes=${scopes} controls=${controls} labelled=${labelled} icons=${icons} kinds=${kinds.join(',') || 'none'}`
-      if (!this.mixDiagnostics.has(line)) {
-        if (this.mixDiagnostics.size >= 16) this.mixDiagnostics.clear()
-        this.mixDiagnostics.add(line)
-        console.info(line)
-      }
-    }
-    return result
-  }
-
-  async trackMembership(): Promise<VkTrackMembership | undefined> {
-    if (!this.visible || !this.view) return undefined
-    const signal = this.page.signal
-    const reply = await requestVkPage(this.view.webContents, vkReadTrackMembership)
-    if (signal.aborted || !this.visible || !reply || typeof reply !== 'object') return undefined
-    if ('added' in reply && typeof reply.added === 'boolean' && 'trackKey' in reply && isVkTrackKey(reply.trackKey)) {
-      return { added: reply.added, trackKey: reply.trackKey }
-    }
-  }
-
-  async changeTrackMembership(trackKey?: string): Promise<VkAddTrackResult> {
-    if (!this.visible || !this.view) return 'unavailable'
-    const signal = this.page.signal
-    const reply = await requestVkPage(this.view.webContents, trackKey ? vkRemoveCurrentTrack : vkAddCurrentTrack, trackKey)
-    if (signal.aborted) return 'unconfirmed'
-    if (this.diagnoseMedia && reply && typeof reply === 'object' && 'failure' in reply) {
-      const failure = vkAddTrackFailures.find(reason => reason === reply.failure)
-      if (failure) console.info(`[VK add] failure=${failure}`)
-    }
-    return vkAddTrackResults.find(result => result === reply) ?? 'unavailable'
+  canDownloadFrom(sender: WebContents, frame: WebFrameMain | null): boolean {
+    return this.view?.webContents === sender && this.view.getVisible() && !this.siteUnavailable &&
+      frame !== null && frame === sender.mainFrame && isVkMusicPage(frame.url)
   }
 
   async saveTrack(): Promise<VkSaveResult> {
     const contents = this.view?.webContents
     const browserSession = this.browserSession
-    if (!contents || !browserSession) return 'unavailable'
+    if (!contents || !browserSession || this.siteUnavailable) return 'unavailable'
     const signal = this.page.signal
-    const capture = await requestVkPage(contents, vkReadTrack)
+    const capture = await requestVkTrackSource(contents, signal)
     const direct = readDirectTrack(capture)
     const observed = direct && this.directAudio.get(direct.url.href)
     const snapshot = readSnapshot(capture)
@@ -282,39 +242,30 @@ export class VkView {
     this.directAudio.clear()
     this.directRedirects.clear()
     this.mediaDiagnostics.clear()
-    this.mixDiagnostics.clear()
     this.page.abort()
     this.page = new AbortController()
-  }
-
-  private async clearSession(): Promise<VkSessionNotice | void> {
-    const browserSession = await this.getSession()
-    await browserSession.clearData()
-    await browserSession.cookies.flushStore()
-    if (browserSession.getStoragePath() === null) {
-      const savedPath = join(app.getPath('sessionData'), 'Partitions', savedPartition)
-      const savedProfileMayExist = await stat(savedPath).then(
-        () => true,
-        (error: NodeJS.ErrnoException) => error.code !== 'ENOENT',
-      )
-      if (savedProfileMayExist) return 'saved-session-unavailable'
-    }
   }
 
   private resize(): void {
     if (!this.view) return
 
     const [width, height] = this.window.getContentSize()
-    this.view.setBounds({ x: 0, y: vkToolbarHeight, width, height: Math.max(0, height - vkToolbarHeight) })
+    this.view.setBounds({ x: 0, y: 0, width, height })
   }
 
   private async getSession(): Promise<Session> {
-    const mode = await this.status()
+    this.mode ??= getVkSessionMode()
+    const mode = await this.mode
     if (this.browserSession) return this.browserSession
 
     const partition = mode === 'persistent' ? `persist:${savedPartition}` : 'vk'
     const browserSession = session.fromPartition(partition, { cache: false })
     browserSession.webRequest.onBeforeRequest((request, callback) => {
+      const redirectURL = request.resourceType === 'mainFrame' && getMusicHomeRedirect(request.url)
+      if (redirectURL) {
+        callback({ redirectURL })
+        return
+      }
       const isDocument = request.resourceType === 'mainFrame' || request.resourceType === 'subFrame'
       callback({ cancel: isDocument && !isAllowedVkNavigation(request.url) })
     })
